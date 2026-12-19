@@ -8,15 +8,16 @@ use crate::git_sync::{self, FileDelta, GitHead, TrackedFile};
 use crate::ids::{
     config_binding_id, config_id, crate_id, doc_id, edge_id, file_id, http_client_id,
     http_endpoint_id, location_helper_id, module_id, name_bind_id, path_helper_id, repo_id,
-    resource_id, storage_id, symbol_id, sync_id, workload_id, ACTOR, NAMESPACE, REL_AT_COMMIT,
-    REL_CALLS, REL_CONTAINS, REL_DEFINED_IN, REL_DEPENDS_ON, REL_IMPLEMENTS, REL_IMPORTS,
-    REL_IN_REPO, REL_PARENT_OF, REL_REFERENCES,
+    resource_id, storage_id, stub_id, symbol_id, sync_id, workload_id, ACTOR, NAMESPACE,
+    REL_AT_COMMIT, REL_CALLS, REL_CONTAINS, REL_DEFINED_IN, REL_DEPENDS_ON, REL_IMPLEMENTS,
+    REL_IMPORTS, REL_IN_REPO, REL_PARENT_OF, REL_REFERENCES,
 };
 use crate::infra_extract::{extract_resources, extract_workloads};
 use crate::model::{
     CommitRecord, ConfigBindingRecord, CrateRecord, DocRecord, FileRecord, HttpClientRecord,
     HttpEndpointRecord, LocationHelperRecord, ModuleRecord, NameBindRecord, PathHelperRecord,
-    RepoRecord, ResourceRecord, StorageContractRecord, SymbolRecord, SyncBookmark, WorkloadRecord,
+    RepoRecord, ResourceRecord, StorageContractRecord, StubRecord, SymbolRecord, SyncBookmark,
+    WorkloadRecord,
 };
 use crate::parser::{detect_language, FileIr, LanguageParser};
 use crate::python_parser::{python_module_path, PythonParser};
@@ -219,7 +220,7 @@ pub fn index_into(store: &BinderStore, requested: &Path, name: &str) -> Result<I
     put_json(
         &mut schema_tx,
         crate::ids::runtime_schema_id(name),
-        &serde_json::json!({"schema": "runtime-v1", "sha": head.sha}),
+        &serde_json::json!({"schema": "runtime-v2", "sha": head.sha}),
         Some(provenance.clone()),
     )?;
     store.commit_buffered(schema_tx, ACTOR, format!("runtime schema {name}"))?;
@@ -402,6 +403,7 @@ fn index_one_file(ctx: &IndexFileCtx<'_>) -> Result<Option<(FileIr, usize)>> {
             library: cl.library.clone(),
             caller: cl.caller.clone(),
             line: cl.line,
+            col: cl.col,
             in_test: cl.in_test,
             job_role: cl.job_role.clone(),
             sha: head.sha.clone(),
@@ -930,6 +932,19 @@ fn persist_runtime_facts(
         put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
         add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
     }
+    for stub in &ir.disconnected_stubs {
+        let rec = StubRecord {
+            file_path: path.to_string(),
+            function: stub.function.clone(),
+            reason: stub.reason.clone(),
+            line: stub.line,
+            in_test: stub.in_test,
+            sha: sha.to_string(),
+        };
+        let id = stub_id(name, path, &rec.function, rec.line);
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
     Ok(())
 }
 
@@ -983,6 +998,13 @@ fn tombstone_runtime_file(
     }
     for v in store.list(&crate::ids::prefix_name_bind(name))? {
         if let Ok(rec) = decode::<NameBindRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_stub(name))? {
+        if let Ok(rec) = decode::<StubRecord>(&v) {
             if rec.file_path == path {
                 tx.delete_object(v.object_id.clone());
             }
@@ -1086,7 +1108,7 @@ fn runtime_schema_state(store: &BinderStore, name: &str) -> Result<RuntimeSchema
     let Ok(marker) = decode::<serde_json::Value>(&v) else {
         return Ok(RuntimeSchema::Outdated);
     };
-    if marker.get("schema").and_then(|s| s.as_str()) != Some("runtime-v1") {
+    if marker.get("schema").and_then(|s| s.as_str()) != Some("runtime-v2") {
         return Ok(RuntimeSchema::Outdated);
     }
     let Some(sha) = marker.get("sha").and_then(|s| s.as_str()) else {
@@ -1196,6 +1218,17 @@ fn stamp_unchanged_runtime_sha(
     stamp_sha_records::<NameBindRecord>(
         store,
         &crate::ids::prefix_name_bind(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<StubRecord>(
+        store,
+        &crate::ids::prefix_stub(name),
         sha,
         rewritten,
         provenance,

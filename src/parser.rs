@@ -22,6 +22,7 @@ pub struct FileIr {
     pub path_helpers: Vec<PathHelperIr>,
     pub location_helpers: Vec<LocationHelperIr>,
     pub name_binds: Vec<NameBindIr>,
+    pub disconnected_stubs: Vec<DisconnectedStubIr>,
 }
 
 /// Server route extracted from source. URL text is already scrubbed.
@@ -112,6 +113,15 @@ pub struct SymbolIr {
     pub in_test: bool,
     pub exact_hash: Option<String>,
     pub structural_hash: Option<String>,
+}
+
+/// Function whose body is a disconnected stub path, with no HTTP client call.
+#[derive(Debug, Clone)]
+pub struct DisconnectedStubIr {
+    pub function: String,
+    pub reason: String,
+    pub line: u32,
+    pub in_test: bool,
 }
 
 #[derive(Debug, Clone)]

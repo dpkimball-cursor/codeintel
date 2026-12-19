@@ -1,7 +1,7 @@
 use crate::model::{SymbolKind, Visibility};
 use crate::parser::{
-    ConfigReadIr, FileIr, HttpClientIr, HttpEndpointIr, LanguageParser, LocationHelperIr,
-    NameBindIr, PathHelperIr, StorageFactIr, SymbolIr,
+    ConfigReadIr, DisconnectedStubIr, FileIr, HttpClientIr, HttpEndpointIr, LanguageParser,
+    LocationHelperIr, NameBindIr, PathHelperIr, StorageFactIr, SymbolIr,
 };
 use crate::redact::scrub_http_text;
 use std::collections::HashSet;
@@ -77,6 +77,7 @@ impl LanguageParser for PythonParser {
             name_binds: &mut name_binds,
         };
         collect_python_runtime(root, bytes, in_test_file, "", &mut runtime);
+        let disconnected_stubs = collect_disconnected_stubs(root, bytes, in_test_file, &clients);
         FileIr {
             language: "python".into(),
             module: Some(self.module_path.clone()),
@@ -90,6 +91,7 @@ impl LanguageParser for PythonParser {
             path_helpers,
             location_helpers,
             name_binds,
+            disconnected_stubs,
             parse_error: if root.has_error() {
                 Some("python parse error".into())
             } else {
@@ -186,6 +188,53 @@ fn collect_python_runtime(
     let mut c = node.walk();
     for child in node.children(&mut c) {
         collect_python_runtime(child, src, in_test_file, current_fn, out);
+    }
+}
+
+fn collect_disconnected_stubs(
+    node: Node,
+    src: &[u8],
+    in_test_file: bool,
+    clients: &[HttpClientIr],
+) -> Vec<DisconnectedStubIr> {
+    let mut out = Vec::new();
+    collect_disconnected_stubs_walk(node, src, in_test_file, clients, &mut out);
+    out
+}
+
+fn collect_disconnected_stubs_walk(
+    node: Node,
+    src: &[u8],
+    in_test_file: bool,
+    clients: &[HttpClientIr],
+    out: &mut Vec<DisconnectedStubIr>,
+) {
+    if node.kind() == "function_definition" {
+        if let Some(name) = field_text(node, "name", src) {
+            let body = node
+                .child_by_field_name("body")
+                .map(|b| node_text(b, src))
+                .unwrap_or_default();
+            let named_stub = name.to_ascii_lowercase().contains("stub");
+            let stub_flag = body.contains("ENABLE_STUB_PROVIDERS");
+            let has_http = clients.iter().any(|c| c.caller == name);
+            if (named_stub || stub_flag) && !has_http {
+                out.push(DisconnectedStubIr {
+                    function: name,
+                    reason: if stub_flag {
+                        "ENABLE_STUB_PROVIDERS".into()
+                    } else {
+                        "stub_function".into()
+                    },
+                    line: node.start_position().row as u32 + 1,
+                    in_test: in_test_file,
+                });
+            }
+        }
+    }
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        collect_disconnected_stubs_walk(child, src, in_test_file, clients, out);
     }
 }
 

@@ -151,6 +151,8 @@ pub struct HttpClientRecord {
     pub library: String,
     pub caller: String,
     pub line: u32,
+    #[serde(default)]
+    pub col: u32,
     pub in_test: bool,
     pub job_role: String,
     pub sha: String,
@@ -238,6 +240,8 @@ pub struct RuntimeEdgeRecord {
     pub alias_image: String,
     pub evidence_path: String,
     pub evidence_line: u32,
+    #[serde(default)]
+    pub evidence_col: u32,
     pub evidence_sha: String,
     #[serde(default)]
     pub config_repo: String,
@@ -289,6 +293,17 @@ pub struct StorageFindingRecord {
     pub consumer_sha: String,
     #[serde(default)]
     pub asset: String,
+}
+
+/// Indexed disconnected execution path with no outbound provider call.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StubRecord {
+    pub file_path: String,
+    pub function: String,
+    pub reason: String,
+    pub line: u32,
+    pub in_test: bool,
+    pub sha: String,
 }
 
 /// Function that returns a path template for helper-generated client URLs.

@@ -3,14 +3,14 @@
 use crate::error::Result;
 use crate::ids::{
     prefix_cfgbind, prefix_http_cl, prefix_http_ep, prefix_location_helper, prefix_name_bind,
-    prefix_path_helper, prefix_runtime, prefix_storage, prefix_storage_finding, prefix_workload,
-    runtime_edge_id, storage_finding_id, ACTOR, PREFIX_ALL_REPOS,
+    prefix_path_helper, prefix_resource, prefix_runtime, prefix_storage, prefix_storage_finding,
+    prefix_stub, prefix_workload, runtime_edge_id, storage_finding_id, ACTOR, PREFIX_ALL_REPOS,
 };
 use crate::indexer::decode_obj;
 use crate::model::{
     ConfigBindingRecord, HttpClientRecord, HttpEndpointRecord, LocationHelperRecord,
-    NameBindRecord, PathHelperRecord, RepoRecord, RuntimeEdgeRecord, StorageContractRecord,
-    StorageFindingRecord, WorkloadRecord,
+    NameBindRecord, PathHelperRecord, RepoRecord, ResourceRecord, RuntimeEdgeRecord,
+    StorageContractRecord, StorageFindingRecord, StubRecord, WorkloadRecord,
 };
 use bindb::{BinderStore, Provenance, ProvenanceSource, Transaction};
 use std::collections::{BTreeSet, HashSet};
@@ -94,6 +94,26 @@ fn load_bindings(store: &BinderStore, repo: &str) -> Result<Vec<(String, ConfigB
     let mut out = Vec::new();
     for v in store.list(&prefix_cfgbind(repo))? {
         if let Ok(rec) = decode_obj::<ConfigBindingRecord>(&v) {
+            out.push((repo.to_string(), rec));
+        }
+    }
+    Ok(out)
+}
+
+fn load_resources(store: &BinderStore, repo: &str) -> Result<Vec<(String, ResourceRecord)>> {
+    let mut out = Vec::new();
+    for v in store.list(&prefix_resource(repo))? {
+        if let Ok(rec) = decode_obj::<ResourceRecord>(&v) {
+            out.push((repo.to_string(), rec));
+        }
+    }
+    Ok(out)
+}
+
+fn load_stubs(store: &BinderStore, repo: &str) -> Result<Vec<(String, StubRecord)>> {
+    let mut out = Vec::new();
+    for v in store.list(&prefix_stub(repo))? {
+        if let Ok(rec) = decode_obj::<StubRecord>(&v) {
             out.push((repo.to_string(), rec));
         }
     }
@@ -375,6 +395,7 @@ fn link_one(
         alias_image: target.image,
         evidence_path: client.file_path.clone(),
         evidence_line: client.line,
+        evidence_col: client.col,
         evidence_sha: client.sha.clone(),
         config_repo: bound.repo,
         config_path: bound.path,
@@ -1014,6 +1035,13 @@ pub struct RuntimeServiceNode {
     pub ports: Vec<String>,
     pub file_path: String,
     pub sha: String,
+    pub container: String,
+    pub line: u32,
+    pub repo_alias: String,
+    pub context: String,
+    pub resources: Vec<ResourceRecord>,
+    pub config: Vec<ConfigBindingRecord>,
+    pub storage: Vec<StorageContractRecord>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1022,6 +1050,18 @@ pub struct UnresolvedClient {
     pub file_path: String,
     pub method: String,
     pub path_template: String,
+    pub line: u32,
+    pub col: u32,
+    pub context: String,
+    pub sha: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DisconnectedStub {
+    pub repo: String,
+    pub file_path: String,
+    pub function: String,
+    pub reason: String,
     pub line: u32,
     pub sha: String,
 }
@@ -1032,7 +1072,7 @@ pub struct RuntimeQuery {
     pub edges: Vec<RuntimeEdgeRecord>,
     pub unresolved_clients: Vec<UnresolvedClient>,
     pub incompatible_contracts: Vec<StorageFindingRecord>,
-    pub disconnected_stubs: Vec<RuntimeEdgeRecord>,
+    pub disconnected_stubs: Vec<DisconnectedStub>,
     pub configuration_contexts: Vec<String>,
     pub indexed_shas: Vec<RepoFreshness>,
     pub freshness: Vec<RepoFreshness>,
@@ -1048,6 +1088,9 @@ pub struct RuntimeEvidence {
     pub confidence: Vec<String>,
     pub edges: Vec<RuntimeEdgeRecord>,
     pub findings: Vec<StorageFindingRecord>,
+    pub bindings: Vec<ConfigBindingRecord>,
+    pub storage: Vec<StorageContractRecord>,
+    pub stubs: Vec<DisconnectedStub>,
 }
 
 /// Query the persisted runtime graph. Does not open application source files.
@@ -1057,9 +1100,38 @@ pub fn query_runtime(store: &BinderStore, required: &[String]) -> Result<Runtime
     let mut services = Vec::new();
     let mut clients = Vec::new();
     let mut contexts = BTreeSet::new();
+    let mut stubs = Vec::new();
     for repo in &repos {
+        let resources = load_resources(store, repo)?;
+        let bindings = load_bindings(store, repo)?;
+        let storage = load_storage(store, repo)?;
         for (_, workload) in load_workloads(store, repo)? {
             contexts.insert(workload.context.clone());
+            let node_resources: Vec<ResourceRecord> = resources
+                .iter()
+                .filter(|(_, r)| {
+                    r.workload == workload.name
+                        && (r.context.is_empty()
+                            || workload.context.is_empty()
+                            || r.context == workload.context)
+                })
+                .map(|(_, r)| r.clone())
+                .collect();
+            let node_config: Vec<ConfigBindingRecord> = bindings
+                .iter()
+                .filter(|(_, b)| {
+                    b.chart == workload.chart
+                        || b.file_path == workload.file_path
+                        || (!workload.repo_alias.is_empty()
+                            && b.propagates_to == workload.repo_alias)
+                })
+                .map(|(_, b)| b.clone())
+                .collect();
+            let node_storage: Vec<StorageContractRecord> = storage
+                .iter()
+                .filter(|(_, s)| s.file_path == workload.file_path || s.context == workload.context)
+                .map(|(_, s)| s.clone())
+                .collect();
             services.push(RuntimeServiceNode {
                 repo: repo.clone(),
                 workload: workload.name,
@@ -1067,12 +1139,32 @@ pub fn query_runtime(store: &BinderStore, required: &[String]) -> Result<Runtime
                 ports: workload.ports,
                 file_path: workload.file_path,
                 sha: workload.sha,
+                container: workload.container,
+                line: workload.line,
+                repo_alias: workload.repo_alias,
+                context: workload.context,
+                resources: node_resources,
+                config: node_config,
+                storage: node_storage,
             });
         }
         clients.extend(load_clients(store, repo)?);
-        for (_, binding) in load_bindings(store, repo)? {
+        for (_, stub) in load_stubs(store, repo)? {
+            if stub.in_test {
+                continue;
+            }
+            stubs.push(DisconnectedStub {
+                repo: repo.clone(),
+                file_path: stub.file_path,
+                function: stub.function,
+                reason: stub.reason,
+                line: stub.line,
+                sha: stub.sha,
+            });
+        }
+        for (_, binding) in &bindings {
             if !binding.context.is_empty() {
-                contexts.insert(binding.context);
+                contexts.insert(binding.context.clone());
             }
         }
     }
@@ -1091,7 +1183,7 @@ pub fn query_runtime(store: &BinderStore, required: &[String]) -> Result<Runtime
             findings.push(rec);
         }
     }
-    let verified: HashSet<(String, String, u32)> = edges
+    let verified: HashSet<(String, String, u32, u32, String, String)> = edges
         .iter()
         .filter(|e| e.confidence == "verified_static")
         .map(|e| {
@@ -1099,36 +1191,50 @@ pub fn query_runtime(store: &BinderStore, required: &[String]) -> Result<Runtime
                 e.from_repo.clone(),
                 e.evidence_path.clone(),
                 e.evidence_line,
+                e.evidence_col,
+                e.method.clone(),
+                e.context.clone(),
             )
         })
         .collect();
     let mut unresolved_clients = Vec::new();
+    let context_list: Vec<String> = if contexts.is_empty() {
+        vec![String::new()]
+    } else {
+        contexts.iter().cloned().collect()
+    };
     for (repo, client) in clients {
         if client.in_test {
             continue;
         }
-        if !verified.contains(&(repo.clone(), client.file_path.clone(), client.line)) {
-            unresolved_clients.push(UnresolvedClient {
-                repo,
-                file_path: client.file_path,
-                method: client.method,
-                path_template: client.path_template,
-                line: client.line,
-                sha: client.sha,
-            });
+        for context in &context_list {
+            if !verified.contains(&(
+                repo.clone(),
+                client.file_path.clone(),
+                client.line,
+                client.col,
+                client.method.clone(),
+                context.clone(),
+            )) {
+                unresolved_clients.push(UnresolvedClient {
+                    repo: repo.clone(),
+                    file_path: client.file_path.clone(),
+                    method: client.method.clone(),
+                    path_template: client.path_template.clone(),
+                    line: client.line,
+                    col: client.col,
+                    context: context.clone(),
+                    sha: client.sha.clone(),
+                });
+            }
         }
     }
-    let disconnected_stubs: Vec<RuntimeEdgeRecord> = edges
-        .iter()
-        .filter(|e| e.confidence == "unresolved" || e.to_repo.is_empty())
-        .cloned()
-        .collect();
     Ok(RuntimeQuery {
         services,
         edges,
         unresolved_clients,
         incompatible_contracts: findings,
-        disconnected_stubs,
+        disconnected_stubs: stubs,
         configuration_contexts: contexts.into_iter().collect(),
         indexed_shas: status.freshness.clone(),
         freshness: status.freshness,
@@ -1140,41 +1246,109 @@ pub fn query_runtime(store: &BinderStore, required: &[String]) -> Result<Runtime
 
 pub fn runtime_evidence_for(store: &BinderStore, needle: &str) -> Result<RuntimeEvidence> {
     let query = query_runtime(store, &[])?;
-    let needle = needle.to_lowercase();
-    let tokens: Vec<&str> = needle
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '/' && c != '_' && c != '-')
-        .filter(|t| t.len() >= 3)
-        .collect();
-    let touches = |text: &str| {
-        let text = text.to_lowercase();
-        tokens.iter().any(|t| text.contains(t))
+    let repos = list_repos(store)?;
+    let selector = parse_repo_path(needle, &repos);
+    let tokens = exact_tokens(needle);
+    let mut bindings = Vec::new();
+    let mut storage = Vec::new();
+    for repo in &repos {
+        bindings.extend(
+            load_bindings(store, repo)?
+                .into_iter()
+                .map(|(_, b)| (repo.clone(), b)),
+        );
+        storage.extend(
+            load_storage(store, repo)?
+                .into_iter()
+                .map(|(_, s)| (repo.clone(), s)),
+        );
+    }
+
+    let path_hit = |repo: &str, path: &str| {
+        selector
+            .as_ref()
+            .is_some_and(|(r, p)| r == repo && p == path)
     };
+    let token_eq = |text: &str| tokens.iter().any(|t| t.eq_ignore_ascii_case(text));
+    let route_hit = |route: &str| {
+        tokens
+            .iter()
+            .any(|t| t == route || format!("/{t}") == route)
+    };
+
     let mut edges = Vec::new();
     for edge in query.edges {
-        if touches(&edge.from_repo)
-            || touches(&edge.to_repo)
-            || touches(&edge.path_template)
-            || touches(&edge.location_key)
-            || touches(&edge.evidence_path)
-            || touches(&edge.config_path)
-            || touches(&edge.helper_path)
-            || touches(&edge.target_path)
-        {
+        let hit = if selector.is_some() {
+            path_hit(&edge.from_repo, &edge.evidence_path)
+                || path_hit(&edge.config_repo, &edge.config_path)
+                || path_hit(&edge.from_repo, &edge.helper_path)
+                || path_hit(&edge.target_repo, &edge.target_path)
+        } else {
+            token_eq(&edge.from_repo)
+                || token_eq(&edge.to_repo)
+                || token_eq(&edge.location_key)
+                || route_hit(&edge.path_template)
+                || tokens.contains(&edge.evidence_path)
+        };
+        if hit {
             edges.push(edge);
         }
     }
     let mut findings = Vec::new();
     for finding in query.incompatible_contracts {
-        if touches(&finding.producer_repo)
-            || touches(&finding.consumer_repo)
-            || touches(&finding.producer_path)
-            || touches(&finding.consumer_path)
-            || touches(&finding.asset)
-            || touches(&finding.kind)
-        {
+        let hit = if selector.is_some() {
+            path_hit(&finding.producer_repo, &finding.producer_path)
+                || path_hit(&finding.consumer_repo, &finding.consumer_path)
+        } else {
+            token_eq(&finding.producer_repo)
+                || token_eq(&finding.consumer_repo)
+                || token_eq(&finding.asset)
+                || tokens
+                    .iter()
+                    .any(|t| finding.producer_path == *t || finding.consumer_path == *t)
+        };
+        if hit {
             findings.push(finding);
         }
     }
+    let mut matched_bindings = Vec::new();
+    for (repo, binding) in bindings {
+        let hit = if selector.is_some() {
+            path_hit(&repo, &binding.file_path)
+        } else {
+            token_eq(&binding.key) || token_eq(&repo)
+        };
+        if hit {
+            matched_bindings.push(binding);
+        }
+    }
+    let mut matched_storage = Vec::new();
+    for (repo, contract) in storage {
+        let hit = if selector.is_some() {
+            path_hit(&repo, &contract.file_path)
+        } else {
+            token_eq(&contract.name)
+                || token_eq(&contract.structural_value)
+                || tokens.contains(&contract.file_path)
+                || needle.contains(&contract.structural_value)
+                    && !contract.structural_value.is_empty()
+        };
+        if hit {
+            matched_storage.push(contract);
+        }
+    }
+    let mut matched_stubs = Vec::new();
+    for stub in query.disconnected_stubs {
+        let hit = if selector.is_some() {
+            path_hit(&stub.repo, &stub.file_path)
+        } else {
+            token_eq(&stub.repo) || token_eq(&stub.function)
+        };
+        if hit {
+            matched_stubs.push(stub);
+        }
+    }
+
     let mut peer_repos = BTreeSet::new();
     let mut evidence_paths = BTreeSet::new();
     let mut confidence = BTreeSet::new();
@@ -1214,11 +1388,57 @@ pub fn runtime_evidence_for(store: &BinderStore, needle: &str) -> Result<Runtime
             confidence.insert(finding.confidence.clone());
         }
     }
+    for binding in &matched_bindings {
+        evidence_paths.insert(format!("config:{}", binding.key));
+    }
+    for contract in &matched_storage {
+        evidence_paths.insert(format!("storage:{}", contract.file_path));
+    }
+    for stub in &matched_stubs {
+        peer_repos.insert(stub.repo.clone());
+        evidence_paths.insert(format!("{}:{}", stub.repo, stub.file_path));
+    }
     Ok(RuntimeEvidence {
         peer_repos: peer_repos.into_iter().collect(),
         evidence_paths: evidence_paths.into_iter().collect(),
         confidence: confidence.into_iter().collect(),
         edges,
         findings,
+        bindings: matched_bindings,
+        storage: matched_storage,
+        stubs: matched_stubs,
     })
+}
+
+fn parse_repo_path(needle: &str, repos: &[String]) -> Option<(String, String)> {
+    let needle = needle.trim();
+    if let Some((repo, path)) = needle.split_once(':') {
+        if repos.iter().any(|r| r == repo) && !path.is_empty() && !path.contains(' ') {
+            return Some((repo.to_string(), path.to_string()));
+        }
+    }
+    if let Some((repo, path)) = needle.split_once('/') {
+        if repos.iter().any(|r| r == repo) && path.contains('.') {
+            return Some((repo.to_string(), path.to_string()));
+        }
+    }
+    None
+}
+
+fn exact_tokens(needle: &str) -> Vec<String> {
+    needle
+        .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+        .map(|t| {
+            t.trim_matches(|c: char| {
+                !c.is_ascii_alphanumeric()
+                    && c != '_'
+                    && c != '-'
+                    && c != '/'
+                    && c != '.'
+                    && c != ':'
+            })
+        })
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_string())
+        .collect()
 }

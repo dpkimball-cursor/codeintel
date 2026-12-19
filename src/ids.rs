@@ -223,6 +223,14 @@ pub fn prefix_name_bind(name: &str) -> String {
     format!("code://name-bind/{name}/")
 }
 
+pub fn stub_id(repo: &str, path: &str, function: &str, line: u32) -> ObjectId {
+    ObjectId::new(format!("code://stub/{repo}/{path}/{function}/{line}"))
+}
+
+pub fn prefix_stub(name: &str) -> String {
+    format!("code://stub/{name}/")
+}
+
 pub fn runtime_edge_id(
     from_repo: &str,
     path: &str,

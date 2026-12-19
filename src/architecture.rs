@@ -290,7 +290,11 @@ pub struct PlanReport {
 }
 
 fn runtime_evidence_empty(ev: &crate::runtime::RuntimeEvidence) -> bool {
-    ev.edges.is_empty() && ev.findings.is_empty()
+    ev.edges.is_empty()
+        && ev.findings.is_empty()
+        && ev.bindings.is_empty()
+        && ev.storage.is_empty()
+        && ev.stubs.is_empty()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -437,22 +441,57 @@ impl Architecture {
     }
 
     pub fn impact(&self, target: &str) -> Result<ImpactView> {
-        let (repo, spec) = resolve_repo_target(&self.store, target)?;
-        let q = QueryEngine::open(&self.store, &repo);
-        let report = impact::analyze(&q, &spec)?;
-        let mut repositories = BTreeSet::new();
-        repositories.insert(repo.clone());
-        let cross_repo_dependents = match federation::impact(&self.store, target) {
-            Ok(fed) => {
-                repositories.insert(fed.target_repo.clone());
-                for d in &fed.dependents {
-                    repositories.insert(d.repo.clone());
-                }
-                fed.dependents
-            }
-            Err(_) => Vec::new(),
-        };
         let runtime_evidence = crate::runtime::runtime_evidence_for(&self.store, target)?;
+        let resolved = resolve_repo_target(&self.store, target);
+        let (report, mut repositories, cross_repo_dependents) = match resolved {
+            Ok((repo, spec)) => {
+                let q = QueryEngine::open(&self.store, &repo);
+                let report = impact::analyze(&q, &spec)?;
+                let mut repositories = BTreeSet::new();
+                repositories.insert(repo.clone());
+                let cross_repo_dependents = match federation::impact(&self.store, target) {
+                    Ok(fed) => {
+                        repositories.insert(fed.target_repo.clone());
+                        for d in &fed.dependents {
+                            repositories.insert(d.repo.clone());
+                        }
+                        fed.dependents
+                    }
+                    Err(_) => Vec::new(),
+                };
+                (report, repositories, cross_repo_dependents)
+            }
+            Err(err) => {
+                if runtime_evidence_empty(&runtime_evidence) {
+                    return Err(err);
+                }
+                (
+                    impact::ImpactReport {
+                        target: target.to_string(),
+                        target_kind: impact::TargetKind::File,
+                        object_id: String::new(),
+                        primary_source: "bindb",
+                        source_files_opened: 0,
+                        incoming: Vec::new(),
+                        outgoing: Vec::new(),
+                        callers: Vec::new(),
+                        referenced_by: Vec::new(),
+                        references: Vec::new(),
+                        trait_impls: Vec::new(),
+                        downstream_modules: Vec::new(),
+                        transitive_crate_dependents: Vec::new(),
+                        inspection_set: impact::InspectionSet {
+                            crates: Vec::new(),
+                            modules: Vec::new(),
+                            files: Vec::new(),
+                            symbols: Vec::new(),
+                        },
+                    },
+                    BTreeSet::new(),
+                    Vec::new(),
+                )
+            }
+        };
         for repo in &runtime_evidence.peer_repos {
             repositories.insert(repo.clone());
         }

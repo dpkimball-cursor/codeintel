@@ -196,3 +196,142 @@ fn architecture_runtime_plan_and_impact_from_bindb_after_trees_removed() {
     );
     arch.close().unwrap();
 }
+
+#[test]
+fn runtime_api_keeps_stubs_contexts_and_scoped_evidence() {
+    let store = tempfile::tempdir().unwrap();
+    let server_a = tempfile::tempdir().unwrap();
+    let caller_a = tempfile::tempdir().unwrap();
+    let server_b = tempfile::tempdir().unwrap();
+    let caller_b = tempfile::tempdir().unwrap();
+    let infra = tempfile::tempdir().unwrap();
+    let facts = tempfile::tempdir().unwrap();
+
+    init_runtime_repo(
+        server_a.path(),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/jobs\")\ndef submit():\n    pass\n",
+    );
+    fs::write(
+        caller_a.path().join("app.py"),
+        "import httpx\nENABLE_STUB_PROVIDERS = True\ndef submit():\n    return httpx.post(\"http://svc-a/jobs\")\ndef _run_stub_operation():\n    if ENABLE_STUB_PROVIDERS:\n        return None\n",
+    )
+    .unwrap();
+    git(caller_a.path(), &["init", "-b", "master"]);
+    git(caller_a.path(), &["add", "-A"]);
+    git(caller_a.path(), &["commit", "-m", "init"]);
+
+    init_runtime_repo(
+        server_b.path(),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get(\"/health\")\ndef health():\n    pass\n",
+    );
+    init_runtime_repo(
+        caller_b.path(),
+        "import httpx\ndef ping():\n    return httpx.get(\"http://svc-b/health\")\n",
+    );
+
+    fs::create_dir_all(infra.path().join("charts/svc-a/templates")).unwrap();
+    fs::write(
+        infra.path().join("charts/svc-a/templates/deployment.yaml"),
+        "kind: Deployment\nmetadata:\n  name: svc-a\nspec:\n  template:\n    spec:\n      containers:\n        - name: svc-a\n          image: svc-a:dev\n          resources:\n            limits:\n              nvidia.com/gpu: 1\n          env:\n            - name: SVC_A_URL\n              value: {{ .Values.svcAUrl }}\n",
+    )
+    .unwrap();
+    fs::write(
+        infra.path().join("charts/svc-a/values-dev.yaml"),
+        "svcAUrl: \"http://svc-a\"\n",
+    )
+    .unwrap();
+    fs::write(
+        infra.path().join("charts/svc-a/values-qa.yaml"),
+        "other: \"x\"\n",
+    )
+    .unwrap();
+    git(infra.path(), &["init", "-b", "master"]);
+    git(infra.path(), &["add", "-A"]);
+    git(infra.path(), &["commit", "-m", "init"]);
+
+    fs::write(
+        facts.path().join("settings.py"),
+        "import os\nSD_MODEL_ID = os.getenv(\"SD_MODEL_ID\")\nOUTPUT = \"file:///tmp/out.mp4\"\n",
+    )
+    .unwrap();
+    git(facts.path(), &["init", "-b", "master"]);
+    git(facts.path(), &["add", "-A"]);
+    git(facts.path(), &["commit", "-m", "init"]);
+
+    index(opts(server_a.path(), store.path(), "svc-a")).unwrap();
+    index(opts(caller_a.path(), store.path(), "caller-a")).unwrap();
+    index(opts(server_b.path(), store.path(), "svc-b")).unwrap();
+    index(opts(caller_b.path(), store.path(), "caller-b")).unwrap();
+    index(opts(infra.path(), store.path(), "infra")).unwrap();
+    index(opts(facts.path(), store.path(), "facts")).unwrap();
+
+    let arch = Architecture::open(store.path()).unwrap();
+    let runtime = arch.runtime(&[]).unwrap();
+    assert!(
+        runtime
+            .disconnected_stubs
+            .iter()
+            .any(|s| s.repo == "caller-a" && s.function == "_run_stub_operation"),
+        "{runtime:?}"
+    );
+    assert!(
+        runtime
+            .disconnected_stubs
+            .iter()
+            .all(|s| s.function != "submit"),
+        "{runtime:?}"
+    );
+    assert!(
+        runtime
+            .unresolved_clients
+            .iter()
+            .any(|c| c.repo == "caller-a"),
+        "unbound or missing-overlay caller must stay unresolved: {runtime:?}"
+    );
+    assert!(
+        runtime.services.iter().any(|s| {
+            s.repo == "infra"
+                && s.resources
+                    .iter()
+                    .any(|r| r.resource == "nvidia.com/gpu" && r.quantity == "1")
+        }),
+        "{runtime:?}"
+    );
+
+    let scoped = arch.impact("caller-a:app.py").unwrap();
+    assert!(
+        scoped
+            .runtime_evidence
+            .edges
+            .iter()
+            .all(|e| e.from_repo == "caller-a"),
+        "{scoped:?}"
+    );
+    assert!(
+        scoped
+            .runtime_evidence
+            .peer_repos
+            .iter()
+            .all(|r| r != "caller-b" && r != "svc-b"),
+        "{scoped:?}"
+    );
+
+    let cfg = arch.plan("SD_MODEL_ID").unwrap();
+    assert!(
+        cfg.runtime_evidence
+            .bindings
+            .iter()
+            .any(|b| b.key == "SD_MODEL_ID"),
+        "{cfg:?}"
+    );
+    let storage = arch.impact("file:///tmp/out.mp4").unwrap();
+    assert!(
+        storage
+            .runtime_evidence
+            .storage
+            .iter()
+            .any(|s| s.structural_value.contains("file:///tmp/out.mp4")),
+        "{storage:?}"
+    );
+    arch.close().unwrap();
+}
