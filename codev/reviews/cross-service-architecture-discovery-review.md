@@ -73,3 +73,10 @@ Proceed to I-2. Carry forward the observed gateway POST/GET/DELETE unknown paths
 **PASS for the fixture linking phase** · 17 linker tests passed in parallel. The independent image-sd.unrelated.example:9000 case no longer produces verified_static. The handler filter addresses the disconnected producer fixture. Proceed to I-4.
 
 Golden acceptance remains open. The pinned writer uses Path.as_uri() in wan2_pipeline.py outside the FastAPI handler. The handler-local literal rule cannot by itself demonstrate that transfer, gateway forwarding, or conditional provider precedence. Trace those production paths by I-6 with per-hop evidence. Avoid inferring a returned asset from a literal merely logged in a handler.
+
+## I-4 round 1 · eb60a9e
+
+**REQUEST CHANGES** · All six submitted incremental tests passed. Two gaps affect the actual upgrade path.
+
+1. **Blocking · Stale pre-feature stores.** backfill = same_sha && !schema_present skips unchanged blobs when the old checkout SHA differs, exactly the case for Foreman and infra. The marker is then written and missing facts become permanent. Handle missing/outdated schema regardless of HEAD changes, preserve deletions using old-tree differences, and validate marker version and SHA. Extend the backfill fixture with an unrelated commit between dropping runtime facts and reindexing. Assert unchanged routes return, obsolete files disappear, and the next run skips.
+2. **P1 · No-op must avoid rewriting graph.** The skip branch calls link_runtime which deletes and rewrites all runtime edges and findings. The test only checks stats. Skip graph writes on a clean same-SHA run; relink on changed peers. Assert persisted graph versions or commit clock are unchanged on a repeated index with a nonempty runtime graph. Ensure unchanged-file evidence reports the correct indexed revision after unrelated commits.
