@@ -52,3 +52,11 @@ Proceed to I-2. Carry forward the observed gateway POST/GET/DELETE unknown paths
 ## I-2 round 3 · ecc4a10
 
 **PASS** · 21 runtime_extract cases passed. The independent probe now redacts both nested credential markers, suppresses the free-text value, preserves the safe prefix, and reports both containers plus the separate Service. Probing the infrastructure checkout yielded the expected QA service URLs, ports, S3 values, backend mode and model ID. Proceed to I-3. Preserve provenance for aliases and avoid inferring shared storage from an unrelated S3 setting.
+
+## I-3 round 1 · 50a1bf6
+
+**REQUEST CHANGES** · #67. cargo test --locked --test runtime_link failed 3/7 with StoreLocked at tests/runtime_link.rs:36 (linked_evidence, test_clients, helper_paths). All seven passed serially. Ensure the standard parallel invocation is reliable.
+
+1. **Blocking · False confirmations.** resolve_paths assigns every helper path in a repository to every unresolved call. location_keys_for accepts the same filename from another repo and falls back to unrelated URL settings. bound_location ignores the caller chart and takes the first match. host_matches_workload uses substrings, and verification ignores service port. Require evidence linking this call to its specific location key and helper, then its own chart/template, overlay, exact Service DNS/port and matching endpoint. Otherwise keep candidates ambiguous or unresolved. Include caller, config, helper and target evidence. Test repo A and B with the same config.py, unrelated URL, overlapping DNS names, wrong port, and direct vs gateway precedence.
+2. **Blocking · Invented storage transfers.** storage_findings pairs every local path in every repo with every other HTTP client. Only diagnose a transfer with evidence of producer output and consumer or forwarding flow. Include per-hop evidence and confidence. An unrelated cache path or a third repo calling an unrelated service must produce no finding. Shared storage must cover that asset.
+3. Test the negative cases through the persisted graph and retain the pinned gateway positive case without hardcoded answers.
