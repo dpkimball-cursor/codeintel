@@ -129,3 +129,9 @@ One CI blocker remains. With only CodeIntel and the pinned bindb present, cargo 
 **PASS · I-6 and implementation review**. I ran the archived commit with bindb 40730ea1 and no other product checkout present for the default suite. Cargo reported 170 passed, including the opt-in guards. Locked Clippy and format checks passed. I then supplied all four repositories and ran CODEINTEL_GOLDEN_CORPUS=1 cargo test --offline --locked --test golden_corpus -- --test-threads=1. All three passed in 291.70s. The real Foreman check now uses its detached pinned source.
 
 Proceed to D within authorized local build scope and record the result, revision, artifact and any blockers. For E submit a concise evidence matrix mapping all eleven results to test or query output with versioned evidence. Keep issue #67 open, no PR, merge or production release. Do not overwrite the operator store or alter the sibling bindb tree.
+
+## D and E round 1 · edad7f7
+
+**PASS · D local build and E pinned-corpus evaluation**. I verified the release binary exists, dpk.toml skips deployment and the release CLI reads a copy of the temporary four-repo store with all pinned SHAs and zero source files opened. The output confirmed dev/QA gateway routes, the QA storyboard binding, no verified direct Foreman video binding, the file transfer finding and one disconnected stub. Prior locked tests verified the dual overlay and model flow. The local 0.1.4 build differs from CI's pinned 0.1.2 and is not a production release.
+
+Proceed to R. Record that selected demo means the static fallback in the absence of known settings, not observed deployment state. The 48 storage rows repeat producer sites across contexts and confidence levels; avoid counting them as separate incidents. Document operator reindex and compatible binary/store prerequisites, the outstanding issue and PR state, and keep the live index unchanged. Submit the retro via Git.
