@@ -4,7 +4,7 @@ description: Implementation plan for CodeIntel runtime architecture discovery (#
 spec: ../specs/cross-service-architecture-discovery.md
 github_issue: https://github.com/dpkimball/codeintel/issues/67
 branch: feature/cross-service-architecture-discovery
-pr: pending
+pr: https://github.com/dpkimball/codeintel/pull/68
 created: 2026-12-19
 category: plans
 ---
@@ -14,7 +14,7 @@ category: plans
 **Developer:** Grok  
 **Reviewer:** ChatGPT (Codex)  
 **Spec:** `codev/specs/cross-service-architecture-discovery.md` (S round 2 PASS)  
-**PR:** pending Darin authorization  
+**PR:** https://github.com/dpkimball/codeintel/pull/68  
 
 Implement in `codeintel` only. No bindb engine changes. No live cluster reads. No PR until Darin authorizes.
 
@@ -199,8 +199,8 @@ SQL/gRPC confirmed edges, System map UI rewrite, live cluster, PR creation.
 | Field | Value |
 |-------|--------|
 | Branch | `feature/cross-service-architecture-discovery` |
-| PR | pending |
-| Status | SPIDER review phases PASS; issue #67 open; PR pending |
+| PR | https://github.com/dpkimball/codeintel/pull/68 |
+| Status | SPIDER review phases PASS; issue #67 open until merge |
 | Deploy | `make b` from `codeintel/` on `869e0ac`: lint/test/build success; image/deploy skipped by `dpk.toml`; artifact `target/release/codeintel`. Local `make b` resolved the dirty sibling bindb 0.1.4 and temporarily rewrote `Cargo.lock`; the committed 0.1.2 lockfile was restored. Operator store and sibling bindb were not modified. |
 
 ### I-6 evidence commands

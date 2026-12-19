@@ -5,7 +5,7 @@ Spec: `codev/specs/cross-service-architecture-discovery.md`
 Plan: `codev/plans/cross-service-architecture-discovery.md`  
 Review: `codev/reviews/cross-service-architecture-discovery-review.md`  
 Branch: `feature/cross-service-architecture-discovery`  
-PR: **pending** Darin authorization  
+PR: https://github.com/dpkimball/codeintel/pull/68  
 Issue state: **open**
 
 ## Traceability

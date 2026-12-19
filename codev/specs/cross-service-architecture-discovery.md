@@ -13,7 +13,8 @@ implementation:
     - https://github.com/dpkimball/codeintel
   branches:
     - feature/cross-service-architecture-discovery
-  prs: []
+  prs:
+    - https://github.com/dpkimball/codeintel/pull/68
 ---
 
 # Cross-service architecture discovery

@@ -1806,10 +1806,7 @@ fn is_infra_yaml(path: &str) -> bool {
         }
     }
     let name = path.rsplit('/').next().unwrap_or(path);
-    if name.starts_with("values") && (name.ends_with(".yaml") || name.ends_with(".yml")) {
-        return true;
-    }
-    false
+    name.starts_with("values") && (name.ends_with(".yaml") || name.ends_with(".yml"))
 }
 
 fn yaml_doc_kind(path: &str) -> String {
