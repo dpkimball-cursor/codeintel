@@ -84,3 +84,11 @@ Golden acceptance remains open. The pinned writer uses Path.as_uri() in wan2_pip
 ## I-4 round 2 · 621b64e
 
 **PASS** · All seven incremental tests passed. Missing or outdated schema now triggers reprocessing of untouched files alongside normal changes and deletions. The clean skip path avoids relinking and unchanged evidence receives the new SHA. Proceed to I-5. Verify runtime, plan and impact using the indexed store with source checkouts unavailable, including explicit missing and unknown freshness cases.
+
+## I-5 round 1 · 8beba5a
+
+**REQUEST CHANGES** · Both architecture tests passed with checkouts removed. The API still gives misleading answers in three cases.
+
+1. **P1 · Unknown is not a stub.** query_runtime labels every unresolved HTTP edge disconnected_stubs. A normal unbound client is not evidence of a stub. Require indexed evidence of a disconnected execution path and expose its source location, independent of HTTP edges. The actual narrated stub has no outbound call. Test this alongside an unresolved real caller.
+2. **P1 · Preserve context and provenance.** verified keyed only by (repo,file,line) hides a missing QA binding when dev is verified or a second same-line request is unresolved. Report unresolved calls by identity and context. Service nodes currently identify only the manifest owner and omit app mapping, line, container, resource and config evidence. Expose the indexed facts needed to answer the GPU, storage and shared-model questions via the agent API.
+3. **P1 · Scope impact.** runtime_evidence_for tokenizes caller:app.py into caller, app, etc. and ORs substring matches across the store. A second unrelated service with app.py gets included. Respect repo:path selectors exactly, avoid basename collisions and test two unrelated service pairs. Confirm plan/impact for a config key and storage path return their specific evidence even without a matched HTTP edge.
