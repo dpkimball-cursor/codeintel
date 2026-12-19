@@ -2,6 +2,7 @@
 
 Issue: https://github.com/dpkimball/codeintel/issues/67  
 Spec: `codev/specs/cross-service-architecture-discovery.md`  
+Plan: `codev/plans/cross-service-architecture-discovery.md`  
 Branch: `feature/cross-service-architecture-discovery`  
 PR: **pending** (Darin authorization required)  
 Developer: Grok  
@@ -10,8 +11,8 @@ Product owner: Darin
 
 | Phase | Status | Exit criteria | Evidence |
 |-------|--------|---------------|----------|
-| S — Specify | **in review (round 2)** | Independent reviewer PASS | S round 1 REQUEST CHANGES addressed; revised spec submitted |
-| P — Plan | blocked | Independent reviewer PASS | Not started |
+| S — Specify | **PASS** | Independent reviewer PASS | Review round 2 |
+| P — Plan | **in review** | Independent reviewer PASS | Plan submitted; implementation blocked |
 | I — Implement | blocked | Reviewer PASS per phase | Not started |
 | D — Deploy | blocked | `make b` recorded | Not started |
 | E — Evaluate | blocked | Formal verdict vs spec | Not started |

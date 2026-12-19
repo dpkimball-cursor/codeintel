@@ -4,7 +4,7 @@ description: >-
   Discover runtime communication, configuration, infrastructure, and storage
   contracts across repositories so agents can reason about distributed
   application architecture from bindb.
-status: draft
+status: approved
 github_issue: https://github.com/dpkimball/codeintel/issues/67
 category: specs
 spec_id: cross-service-architecture-discovery
@@ -30,8 +30,8 @@ Git remains the source of truth. bindb is the derived semantic graph. CodeIntel 
 
 | Phase | Status | Evidence |
 |-------|--------|----------|
-| **S — Specify** | in review (round 2) | Revised spec after S round 1 `REQUEST CHANGES`; awaiting independent reviewer PASS in `codev/reviews/` |
-| **P — Plan** | blocked | Starts only after spec PASS |
+| **S — Specify** | PASS | `codev/reviews/cross-service-architecture-discovery-review.md` round 2 |
+| **P — Plan** | in review | `codev/plans/cross-service-architecture-discovery.md` |
 | **I — Implement** | blocked | One approved phase at a time after plan PASS |
 | **D — Deploy** | blocked | `make b` in `codeintel/` after implementation; record outcome |
 | **E — Evaluate** | blocked | Independent evaluation against this spec |
@@ -265,7 +265,7 @@ Automated tests include at least:
 |----------|----------|
 | Issue | https://github.com/dpkimball/codeintel/issues/67 |
 | Spec | `codev/specs/cross-service-architecture-discovery.md` |
-| Plan | `codev/plans/cross-service-architecture-discovery.md` (after spec PASS) |
+| Plan | `codev/plans/cross-service-architecture-discovery.md` |
 | Reviews | `codev/reviews/` |
 | Branch | `feature/cross-service-architecture-discovery` |
 | PR | pending |
