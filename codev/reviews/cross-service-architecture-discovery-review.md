@@ -67,3 +67,9 @@ Proceed to I-2. Carry forward the observed gateway POST/GET/DELETE unknown paths
 
 1. **P1 · DNS.** In a temporary copy of wrong_service_port_is_not_verified I changed only the client URL to http://image-sd.unrelated.example:9000. The persisted edge became verified_static for the local image-sd Service. dns_name_matches accepts any dotted suffix. Require exact service identity or valid cluster DNS and matching namespace/overlay. Unknown external domains should stay unverified. Check default ports when omitted, and require the Service's own port rather than a different port in the same chart.
 2. **P1 · Transfer evidence.** file_url_without_shared_contract_is_incompatible currently expects a finding for a route whose body is pass and a disconnected function in storage.py. storage_findings still assigns every file URL in the target repo to every matched HTTP edge. Require a trace to the response, or downgrade unproven flows to an explicit unknown without claiming incompatibility. Test a server with a health route and an actual media response, plus an unrelated file URI. Only the media consumer should get the transfer finding. Include producer/forwarding evidence.
+
+## I-3 round 3 · d604dd5
+
+**PASS for the fixture linking phase** · 17 linker tests passed in parallel. The independent image-sd.unrelated.example:9000 case no longer produces verified_static. The handler filter addresses the disconnected producer fixture. Proceed to I-4.
+
+Golden acceptance remains open. The pinned writer uses Path.as_uri() in wan2_pipeline.py outside the FastAPI handler. The handler-local literal rule cannot by itself demonstrate that transfer, gateway forwarding, or conditional provider precedence. Trace those production paths by I-6 with per-hop evidence. Avoid inferring a returned asset from a literal merely logged in a handler.
