@@ -309,27 +309,12 @@ fn flatten_yaml_bindings(
             structural_value: structural,
             context: context.to_string(),
             chart: chart.to_string(),
-            propagates_to: helm_value_env_name(key),
+            propagates_to: String::new(),
             line: (idx as u32) + 1,
             sha: String::new(),
         });
     }
     out
-}
-
-fn helm_value_env_name(key: &str) -> String {
-    match key {
-        "sdModelId" => "SD_MODEL_ID".into(),
-        "sdOutDir" => "SD_OUT_DIR".into(),
-        "sdBackend" => "SD_BACKEND".into(),
-        "keepsakeSDUrl" => "KEEPSAKE_SD_URL".into(),
-        "storyboardInferenceUrl" => "STORYBOARD_INFERENCE_URL".into(),
-        "useS3ForPanels" => "USE_S3_FOR_PANELS".into(),
-        "bucket" => "FOREMAN_S3_BUCKET".into(),
-        "endpointUrl" => "AWS_ENDPOINT_URL".into(),
-        "keyPrefix" => "FOREMAN_S3_KEY_PREFIX".into(),
-        _ => String::new(),
-    }
 }
 
 fn env_name_from_line(trimmed: &str) -> Option<String> {
@@ -372,16 +357,79 @@ pub fn scrub_structural_value(key: &str, value: &str) -> String {
     if value.is_empty() {
         return "unknown".into();
     }
-    let key_l = key.to_ascii_lowercase();
-    if key_l.contains("key")
-        || key_l.contains("token")
-        || key_l.contains("password")
-        || key_l.contains("secret")
-        || key_l.contains("credential")
-    {
+    if is_secret_key(key) {
         return "redacted".into();
     }
-    scrub_http_text(value)
+    let scrubbed = scrub_http_text(value);
+    if is_validated_structural(key, &scrubbed) {
+        scrubbed
+    } else {
+        "unknown".into()
+    }
+}
+
+fn is_secret_key(key: &str) -> bool {
+    let last = key.rsplit('.').next().unwrap_or(key);
+    let lower = last.to_ascii_lowercase();
+    if lower.contains("prefix") {
+        return false;
+    }
+    lower.contains("password")
+        || lower.contains("passwd")
+        || lower.contains("secret")
+        || lower.contains("token")
+        || lower.contains("credential")
+        || lower.contains("apikey")
+        || lower.ends_with("api_key")
+        || lower == "auth"
+}
+
+fn is_validated_structural(key: &str, value: &str) -> bool {
+    if value == "unknown" || value == "redacted" || value == "true" || value == "false" {
+        return true;
+    }
+    if value.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    if value.ends_with('m') || value.ends_with("Gi") || value.ends_with("Mi") {
+        return value
+            .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+            .chars()
+            .all(|c| c.is_ascii_digit());
+    }
+    if value.contains("://")
+        || value.starts_with('/')
+        || value.starts_with("./")
+        || value.ends_with('/')
+        || value.contains(".svc.")
+    {
+        return true;
+    }
+    if value.contains('/')
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'))
+    {
+        return true;
+    }
+    let last = key.rsplit('.').next().unwrap_or(key).to_ascii_lowercase();
+    let structural_key = last.ends_with("url")
+        || last.ends_with("host")
+        || last.ends_with("dir")
+        || last.ends_with("path")
+        || last.ends_with("bucket")
+        || last.ends_with("prefix")
+        || last.ends_with("modelid")
+        || last.ends_with("backend")
+        || last == "repository"
+        || last == "tag"
+        || last == "port"
+        || last == "targetport"
+        || last == "nodeport";
+    structural_key
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':'))
 }
 
 #[cfg(test)]

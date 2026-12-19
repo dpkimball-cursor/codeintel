@@ -803,7 +803,15 @@ fn persist_runtime_facts(
 
     for mut rec in extract_workloads(path, text) {
         rec.sha = sha.to_string();
-        let id = workload_id(name, path, &rec.kind, &rec.name, &rec.context);
+        let id = workload_id(
+            name,
+            path,
+            &rec.kind,
+            &rec.name,
+            &rec.container,
+            &rec.context,
+            rec.line,
+        );
         put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
         add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
     }

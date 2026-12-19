@@ -7,28 +7,201 @@ pub fn extract_workloads(path: &str, text: &str) -> Vec<WorkloadRecord> {
     if !is_k8s_manifest(path, text) {
         return Vec::new();
     }
-    let kind = yaml_kind(text).unwrap_or_default();
-    if kind != "Deployment" && kind != "Service" && kind != "StatefulSet" {
-        return Vec::new();
-    }
     let chart = helm_chart_dir(path).unwrap_or_else(|| chart_from_path(path));
-    let name = metadata_name(text).unwrap_or_else(|| chart_leaf(&chart));
-    let image = container_image(text);
-    let ports = collect_ports(text);
-    let repo_alias = repo_alias(&chart, &image);
-    let line = kind_line(text);
-    vec![WorkloadRecord {
-        file_path: path.to_string(),
-        kind,
+    let mut out = Vec::new();
+    let mut line_base = 0u32;
+    for doc in split_documents(text) {
+        let kind = yaml_kind(doc.text).unwrap_or_default();
+        if kind != "Deployment" && kind != "Service" && kind != "StatefulSet" {
+            line_base += doc.line_count;
+            continue;
+        }
+        let name = metadata_name(doc.text).unwrap_or_else(|| chart_leaf(&chart));
+        let kind_line = line_base + kind_line(doc.text);
+        if kind == "Service" {
+            out.push(WorkloadRecord {
+                file_path: path.to_string(),
+                kind: kind.clone(),
+                name: name.clone(),
+                chart: chart.clone(),
+                image: String::new(),
+                ports: collect_ports(doc.text),
+                repo_alias: evidence_alias(&chart, ""),
+                container: String::new(),
+                context: "template".into(),
+                line: kind_line,
+                sha: String::new(),
+            });
+        } else {
+            let containers = extract_containers(doc.text);
+            if containers.is_empty() {
+                out.push(WorkloadRecord {
+                    file_path: path.to_string(),
+                    kind: kind.clone(),
+                    name: name.clone(),
+                    chart: chart.clone(),
+                    image: String::new(),
+                    ports: Vec::new(),
+                    repo_alias: evidence_alias(&chart, ""),
+                    container: String::new(),
+                    context: "template".into(),
+                    line: kind_line,
+                    sha: String::new(),
+                });
+            }
+            for c in containers {
+                out.push(WorkloadRecord {
+                    file_path: path.to_string(),
+                    kind: kind.clone(),
+                    name: name.clone(),
+                    chart: chart.clone(),
+                    image: c.image.clone(),
+                    ports: c.ports,
+                    repo_alias: evidence_alias(&chart, &c.image),
+                    container: c.name,
+                    context: "template".into(),
+                    line: line_base + c.line,
+                    sha: String::new(),
+                });
+            }
+        }
+        line_base += doc.line_count;
+    }
+    out
+}
+
+struct DocSlice<'a> {
+    text: &'a str,
+    line_count: u32,
+}
+
+struct ContainerFact {
+    name: String,
+    image: String,
+    ports: Vec<String>,
+    line: u32,
+}
+
+fn split_documents(text: &str) -> Vec<DocSlice<'_>> {
+    let mut docs = Vec::new();
+    let mut start = 0usize;
+    let mut line_count = 0u32;
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let line_start = i;
+        while i < bytes.len() && bytes[i] != b'\n' {
+            i += 1;
+        }
+        let line = &text[line_start..i];
+        if i < bytes.len() {
+            i += 1;
+        }
+        if line.trim() == "---" && line_count > 0 {
+            docs.push(DocSlice {
+                text: &text[start..line_start],
+                line_count,
+            });
+            start = i;
+            line_count = 1;
+            continue;
+        }
+        line_count += 1;
+    }
+    if start < text.len() || docs.is_empty() {
+        docs.push(DocSlice {
+            text: &text[start..],
+            line_count: line_count.max(1),
+        });
+    }
+    docs
+}
+
+fn extract_containers(text: &str) -> Vec<ContainerFact> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if trimmed == "containers:" {
+            let base_indent = lines[i].len() - lines[i].trim_start().len();
+            i += 1;
+            while i < lines.len() {
+                let line = lines[i];
+                if line.trim().is_empty() {
+                    i += 1;
+                    continue;
+                }
+                let indent = line.len() - line.trim_start().len();
+                if indent <= base_indent {
+                    break;
+                }
+                if line.trim().starts_with("- ") || line.trim() == "-" {
+                    let start = i;
+                    let item_indent = indent;
+                    i += 1;
+                    while i < lines.len() {
+                        let next = lines[i];
+                        if next.trim().is_empty() {
+                            i += 1;
+                            continue;
+                        }
+                        let nindent = next.len() - next.trim_start().len();
+                        if nindent <= item_indent {
+                            break;
+                        }
+                        i += 1;
+                    }
+                    out.push(parse_container(&lines[start..i], (start as u32) + 1));
+                    continue;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn parse_container(lines: &[&str], line: u32) -> ContainerFact {
+    let mut name = String::new();
+    let mut image = String::new();
+    let mut ports = Vec::new();
+    for raw in lines {
+        let t = raw.trim().trim_start_matches('-').trim();
+        if name.is_empty() {
+            if let Some(rest) = t.strip_prefix("name:") {
+                name = rest.trim().trim_matches('"').to_string();
+            }
+        }
+        if let Some(rest) = t.strip_prefix("image:") {
+            image = normalize_image(rest.trim().trim_matches('"'));
+        }
+        if let Some(rest) = t.strip_prefix("containerPort:") {
+            let p = rest.trim().trim_matches('"');
+            if !p.is_empty() {
+                ports.push(p.to_string());
+            }
+        }
+    }
+    if name.is_empty() {
+        name = "container".into();
+    }
+    ContainerFact {
         name,
-        chart,
         image,
         ports,
-        repo_alias,
-        context: "template".into(),
         line,
-        sha: String::new(),
-    }]
+    }
+}
+
+fn normalize_image(img: &str) -> String {
+    if img.contains(".Values.image.repository") {
+        "values.image.repository".into()
+    } else {
+        img.to_string()
+    }
 }
 
 pub fn extract_resources(path: &str, text: &str) -> Vec<ResourceRecord> {
@@ -109,22 +282,6 @@ fn metadata_name(text: &str) -> Option<String> {
     None
 }
 
-fn container_image(text: &str) -> String {
-    for line in text.lines() {
-        let t = line.trim();
-        if let Some(rest) = t.strip_prefix("image:") {
-            let img = rest.trim().trim_matches('"');
-            if img.contains(".Values.image.repository") {
-                return "values.image.repository".into();
-            }
-            if !img.is_empty() {
-                return img.to_string();
-            }
-        }
-    }
-    String::new()
-}
-
 fn collect_ports(text: &str) -> Vec<String> {
     let mut ports = Vec::new();
     for line in text.lines() {
@@ -161,16 +318,26 @@ fn resource_quantity(trimmed: &str, key: &str) -> Option<String> {
     }
 }
 
-pub fn repo_alias(chart: &str, image: &str) -> String {
-    let hay = format!("{chart} {image}").to_ascii_lowercase();
-    if hay.contains("keepsake-sd-api") || hay.contains("image-sd") {
-        "image-sd".into()
-    } else if hay.contains("keepsake-media") {
-        "keepsake-media".into()
-    } else if hay.contains("foreman") {
-        "foreman".into()
+/// Evidence-backed identity: image repository leaf, otherwise the chart leaf.
+/// Does not map chart names onto corpus repository names.
+pub fn evidence_alias(chart: &str, image: &str) -> String {
+    if let Some(leaf) = image_repository_leaf(image) {
+        return leaf;
+    }
+    chart_leaf(chart)
+}
+
+fn image_repository_leaf(image: &str) -> Option<String> {
+    if image.is_empty() || image == "values.image.repository" {
+        return None;
+    }
+    let no_tag = image.split('@').next().unwrap_or(image);
+    let no_tag = no_tag.rsplit_once(':').map(|(a, _)| a).unwrap_or(no_tag);
+    let leaf = no_tag.rsplit('/').next().unwrap_or(no_tag);
+    if leaf.is_empty() {
+        None
     } else {
-        chart_leaf(chart)
+        Some(leaf.to_string())
     }
 }
 

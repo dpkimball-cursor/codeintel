@@ -188,7 +188,10 @@ pub struct WorkloadRecord {
     pub chart: String,
     pub image: String,
     pub ports: Vec<String>,
+    /// Image repository or chart leaf from indexed evidence. Not a corpus mapping.
     pub repo_alias: String,
+    #[serde(default)]
+    pub container: String,
     pub context: String,
     pub line: u32,
     pub sha: String,

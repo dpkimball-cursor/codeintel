@@ -49,7 +49,8 @@ fn helm_sd_model_id_propagates_from_values_to_template_env() {
         model.structural_value,
         "stabilityai/stable-diffusion-xl-base-1.0"
     );
-    assert_eq!(model.propagates_to, "SD_MODEL_ID");
+    assert!(model.propagates_to.is_empty());
+    assert_eq!(model.chart, "charts/keepsake-sd-api");
 
     let tpl = r#"
           env:
@@ -60,6 +61,7 @@ fn helm_sd_model_id_propagates_from_values_to_template_env() {
         extract_helm_template_bindings("charts/keepsake-sd-api/templates/deployment.yaml", tpl);
     let sd = env.iter().find(|b| b.key == "SD_MODEL_ID").expect("env");
     assert_eq!(sd.propagates_to, "sdModelId");
+    assert_eq!(sd.chart, "charts/keepsake-sd-api");
 }
 
 #[test]
@@ -109,7 +111,7 @@ fn qa_values_declare_gpu_on_image_sd_chart() {
 }
 
 #[test]
-fn helm_deployment_maps_keepsake_sd_api_to_image_sd() {
+fn helm_deployment_records_chart_and_image_evidence() {
     let text = r#"
 apiVersion: apps/v1
 kind: Deployment
@@ -126,11 +128,10 @@ spec:
 "#;
     let w = extract_workloads("charts/keepsake-sd-api/templates/deployment.yaml", text);
     assert_eq!(w[0].kind, "Deployment");
-    assert_eq!(w[0].repo_alias, "image-sd");
-    assert!(w[0]
-        .ports
-        .iter()
-        .any(|p| p.contains("8000") || p.contains("Values")));
+    assert_eq!(w[0].chart, "charts/keepsake-sd-api");
+    assert_eq!(w[0].container, "api");
+    assert_ne!(w[0].repo_alias, "image-sd");
+    assert!(w[0].ports.iter().any(|p| p.contains("8000")));
 }
 
 #[test]
@@ -287,7 +288,9 @@ fn index_persists_runtime_extract_facts() {
         .any(|b| b.key == "sdModelId" && b.context == "qa"));
     assert!(binds.iter().any(|b| b.key == "SD_MODEL_ID"));
     assert!(resources.iter().any(|r| r.resource == "nvidia.com/gpu"));
-    assert!(workloads.iter().any(|w| w.repo_alias == "image-sd"));
+    assert!(workloads
+        .iter()
+        .any(|w| w.chart.contains("keepsake-sd-api") && w.image.contains("keepsake-sd-api")));
 }
 
 #[test]
@@ -332,4 +335,173 @@ fn index_marks_test_file_url_and_persists_path_helpers() {
     db.close().unwrap();
     assert!(helpers.iter().any(|h| h.path_template == "/v1/video/jobs"));
     assert!(storage.iter().any(|s| s.kind == "file_url" && s.in_test));
+}
+
+#[test]
+fn arbitrary_yaml_text_and_comments_are_not_persisted() {
+    let binds = extract_helm_value_bindings(
+        "charts/tools/values.yaml",
+        "config:\n  auth: opaque_marker\n  note: arbitrary_marker\n# password: leak_marker\ns3:\n  keyPrefix: assets/\n",
+    );
+    let dumped = format!("{binds:?}");
+    assert!(!dumped.contains("opaque_marker"), "{dumped}");
+    assert!(!dumped.contains("arbitrary_marker"), "{dumped}");
+    assert!(!dumped.contains("leak_marker"), "{dumped}");
+    let prefix = binds
+        .iter()
+        .find(|b| b.key == "s3.keyPrefix")
+        .expect("prefix");
+    assert_eq!(prefix.structural_value, "assets/");
+    assert!(prefix.propagates_to.is_empty());
+}
+
+#[test]
+fn unrelated_chart_bucket_is_not_foreman_s3() {
+    let binds =
+        extract_helm_value_bindings("charts/tools/values.yaml", "s3:\n  bucket: tools-bucket\n");
+    let bucket = binds.iter().find(|b| b.key == "s3.bucket").expect("bucket");
+    assert_eq!(bucket.structural_value, "tools-bucket");
+    assert_ne!(bucket.propagates_to, "FOREMAN_S3_BUCKET");
+    assert!(bucket.propagates_to.is_empty());
+}
+
+#[test]
+fn renamed_and_prestart_charts_keep_own_identity() {
+    let prestart = extract_workloads(
+        "charts/foreman-prestart/templates/job.yaml",
+        "kind: Deployment\nmetadata:\n  name: foreman-prestart\nspec:\n  template:\n    spec:\n      containers:\n        - name: migrate\n          image: ghcr.io/example/foreman-prestart:1\n          ports:\n            - containerPort: 1\n",
+    );
+    assert_eq!(prestart[0].repo_alias, "foreman-prestart");
+    assert_ne!(prestart[0].repo_alias, "foreman");
+
+    let renamed = extract_workloads(
+        "charts/renamed-sd/templates/deployment.yaml",
+        "kind: Deployment\nmetadata:\n  name: renamed-sd\nspec:\n  template:\n    spec:\n      containers:\n        - name: api\n          image: ghcr.io/example/custom-sd:2\n",
+    );
+    assert_eq!(renamed[0].repo_alias, "custom-sd");
+    assert_ne!(renamed[0].repo_alias, "image-sd");
+}
+
+#[test]
+fn multi_document_sidecars_keep_distinct_images_ports_and_ids() {
+    let text = r#"
+kind: Deployment
+metadata:
+  name: app
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/example/api:1
+          ports:
+            - containerPort: 8000
+          volumeMounts:
+            - name: data
+              mountPath: /data
+        - name: sidecar
+          image: ghcr.io/example/sidecar:1
+          ports:
+            - containerPort: 9090
+          volumeMounts:
+            - name: metrics
+              mountPath: /metrics
+---
+kind: Service
+metadata:
+  name: app
+spec:
+  ports:
+    - port: 8000
+"#;
+    let workloads = extract_workloads("charts/app/templates/all.yaml", text);
+    let api = workloads
+        .iter()
+        .find(|w| w.container == "api")
+        .expect("api");
+    let sidecar = workloads
+        .iter()
+        .find(|w| w.container == "sidecar")
+        .expect("sidecar");
+    let svc = workloads
+        .iter()
+        .find(|w| w.kind == "Service")
+        .expect("service");
+    assert_eq!(api.image, "ghcr.io/example/api:1");
+    assert_eq!(sidecar.image, "ghcr.io/example/sidecar:1");
+    assert_eq!(api.ports, vec!["8000".to_string()]);
+    assert_eq!(sidecar.ports, vec!["9090".to_string()]);
+    assert_eq!(svc.kind, "Service");
+    let api_id = codeintel::ids::workload_id(
+        "demo",
+        "charts/app/templates/all.yaml",
+        &api.kind,
+        &api.name,
+        &api.container,
+        &api.context,
+        api.line,
+    );
+    let side_id = codeintel::ids::workload_id(
+        "demo",
+        "charts/app/templates/all.yaml",
+        &sidecar.kind,
+        &sidecar.name,
+        &sidecar.container,
+        &sidecar.context,
+        sidecar.line,
+    );
+    assert_ne!(api_id.0, side_id.0);
+
+    let mounts = extract_helm_storage("charts/app/templates/all.yaml", text);
+    assert!(mounts
+        .iter()
+        .any(|m| m.structural_value == "/data" && m.name.contains("api")));
+    assert!(mounts
+        .iter()
+        .any(|m| m.structural_value == "/metrics" && m.name.contains("sidecar")));
+}
+
+#[test]
+fn persist_omits_synthetic_credential_markers() {
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init"]);
+    fs::create_dir_all(repo.path().join("charts/tools")).unwrap();
+    fs::write(
+        repo.path().join("charts/tools/values.yaml"),
+        "config:\n  auth: opaque_marker\n  note: arbitrary_marker\nmediaGatewayApiKey: leak_marker\ns3:\n  keyPrefix: assets/\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("note.yaml"),
+        "# file://comment_marker\nmedia: \"file:///tmp/out\"\n",
+    )
+    .unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-m", "init"]);
+    let store = tempfile::tempdir().unwrap();
+    index(IndexOptions {
+        repo_root: repo.path().to_path_buf(),
+        store_path: store.path().to_path_buf(),
+        name: Some("demo".into()),
+    })
+    .unwrap();
+    let db = open_store(store.path()).unwrap();
+    let mut dumped = String::new();
+    for prefix in [
+        codeintel::ids::prefix_cfgbind("demo"),
+        codeintel::ids::prefix_storage("demo"),
+        codeintel::ids::prefix_workload("demo"),
+    ] {
+        for v in db.list(&prefix).unwrap() {
+            dumped.push_str(&v.object_id.0);
+            if let Some(payload) = v.payload.as_ref() {
+                dumped.push_str(&String::from_utf8_lossy(payload));
+            }
+        }
+    }
+    db.close().unwrap();
+    assert!(!dumped.contains("opaque_marker"), "{dumped}");
+    assert!(!dumped.contains("arbitrary_marker"), "{dumped}");
+    assert!(!dumped.contains("leak_marker"), "{dumped}");
+    assert!(!dumped.contains("comment_marker"), "{dumped}");
 }

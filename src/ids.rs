@@ -137,9 +137,17 @@ pub fn prefix_cfgbind(name: &str) -> String {
     format!("code://cfgbind/{name}/")
 }
 
-pub fn workload_id(repo: &str, path: &str, kind: &str, name: &str, context: &str) -> ObjectId {
+pub fn workload_id(
+    repo: &str,
+    path: &str,
+    kind: &str,
+    name: &str,
+    container: &str,
+    context: &str,
+    line: u32,
+) -> ObjectId {
     ObjectId::new(format!(
-        "code://workload/{repo}/{path}/{kind}/{name}/{context}"
+        "code://workload/{repo}/{path}/{kind}/{name}/{container}/{context}/{line}"
     ))
 }
 
