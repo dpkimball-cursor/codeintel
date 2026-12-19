@@ -20,6 +20,8 @@ pub struct FileIr {
     pub config_reads: Vec<ConfigReadIr>,
     pub storage_facts: Vec<StorageFactIr>,
     pub path_helpers: Vec<PathHelperIr>,
+    pub location_helpers: Vec<LocationHelperIr>,
+    pub name_binds: Vec<NameBindIr>,
 }
 
 /// Server route extracted from source. URL text is already scrubbed.
@@ -73,6 +75,25 @@ pub struct StorageFactIr {
 pub struct PathHelperIr {
     pub function: String,
     pub path_template: String,
+    pub line: u32,
+    pub in_test: bool,
+}
+
+/// Helper that returns a settings/env location key.
+#[derive(Debug, Clone)]
+pub struct LocationHelperIr {
+    pub function: String,
+    pub key: String,
+    pub line: u32,
+    pub in_test: bool,
+}
+
+/// Assignment `name = callee(...)` or `name = KEY` inside a function.
+#[derive(Debug, Clone)]
+pub struct NameBindIr {
+    pub function: String,
+    pub name: String,
+    pub callee: String,
     pub line: u32,
     pub in_test: bool,
 }

@@ -32,7 +32,7 @@ Git remains the source of truth. bindb is the derived semantic graph. CodeIntel 
 |-------|--------|----------|
 | **S — Specify** | PASS | `codev/reviews/cross-service-architecture-discovery-review.md` round 2 |
 | **P — Plan** | PASS | Review P round 1 |
-| **I — Implement** | I-3 in review | I-2 PASS; I-3 linker submitted; later phases blocked |
+| **I — Implement** | I-3 in review | I-2 PASS; I-3 round 1 fixes submitted; later phases blocked |
 | **D — Deploy** | blocked | `make b` in `codeintel/` after implementation; record outcome |
 | **E — Evaluate** | blocked | Independent evaluation against this spec |
 | **R — Retro** | blocked | Lessons, remaining work, traceability; issue stays open until AC met |

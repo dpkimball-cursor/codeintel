@@ -64,6 +64,48 @@ fn write_fastapi_jobs(dir: &Path) {
     .unwrap();
 }
 
+fn write_caller_chart(
+    infra: &Path,
+    chart: &str,
+    env_name: &str,
+    values_key: &str,
+    overlays: &[(&str, &str)],
+) {
+    let root = infra.join(format!("charts/{chart}"));
+    fs::create_dir_all(root.join("templates")).unwrap();
+    fs::write(
+        root.join("templates/deployment.yaml"),
+        format!(
+            "kind: Deployment\nmetadata:\n  name: {chart}\nspec:\n  template:\n    spec:\n      containers:\n        - name: {chart}\n          image: {chart}:dev\n          env:\n            - name: {env_name}\n              value: {{{{ .Values.{values_key} }}}}\n"
+        ),
+    )
+    .unwrap();
+    for (ctx, url) in overlays {
+        fs::write(
+            root.join(format!("values-{ctx}.yaml")),
+            format!("{values_key}: \"{url}\"\n"),
+        )
+        .unwrap();
+    }
+}
+
+fn write_service(infra: &Path, chart: &str, name: &str, port: u16) {
+    let root = infra.join(format!("charts/{chart}/templates"));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("service.yaml"),
+        format!("kind: Service\nmetadata:\n  name: {name}\nspec:\n  ports:\n    - port: {port}\n"),
+    )
+    .unwrap();
+    fs::write(
+        infra.join(format!("charts/{chart}/templates/deployment.yaml")),
+        format!(
+            "kind: Deployment\nmetadata:\n  name: {chart}\nspec:\n  template:\n    spec:\n      containers:\n        - name: {chart}\n          image: {chart}:dev\n          ports:\n            - containerPort: {port}\n"
+        ),
+    )
+    .unwrap();
+}
+
 #[test]
 fn shared_jobs_path_without_location_is_not_verified() {
     let store = tempfile::tempdir().unwrap();
@@ -132,15 +174,16 @@ fn missing_helm_overlay_is_not_verified() {
     .unwrap();
     fs::write(
         caller.path().join("client.py"),
-        "import httpx\ndef submit():\n    return httpx.post(\"http://image-sd/v1/video/jobs\")\n",
+        "import httpx\ndef submit():\n    return httpx.post(f\"{SD_URL}/v1/video/jobs\")\n",
     )
     .unwrap();
-    fs::create_dir_all(infra.path().join("charts/image-sd/templates")).unwrap();
+    write_caller_chart(infra.path(), "foreman", "SD_URL", "sdUrl", &[]);
     fs::write(
-        infra.path().join("charts/image-sd/values.yaml"),
+        infra.path().join("charts/foreman/values.yaml"),
         "sdUrl: \"\"\n",
     )
     .unwrap();
+    write_service(infra.path(), "image-sd", "image-sd", 8000);
     init_commit(server.path());
     init_commit(caller.path());
     init_commit(infra.path());
@@ -178,22 +221,17 @@ fn overlay_contexts_do_not_cross_confirm() {
         "import httpx\ndef submit():\n    return httpx.post(f\"{SD_URL}/v1/video/jobs\")\n",
     )
     .unwrap();
-    fs::create_dir_all(infra.path().join("charts/image-sd/templates")).unwrap();
-    fs::write(
-        infra.path().join("charts/image-sd/templates/service.yaml"),
-        "kind: Service\nmetadata:\n  name: image-sd\nspec:\n  ports:\n    - port: 8000\n",
-    )
-    .unwrap();
-    fs::write(
-        infra.path().join("charts/image-sd/values-dev.yaml"),
-        "sdUrl: \"http://image-sd.dev.svc.cluster.local:8000\"\n",
-    )
-    .unwrap();
-    fs::write(
-        infra.path().join("charts/image-sd/values-qa.yaml"),
-        "sdUrl: \"http://image-sd.qa.svc.cluster.local:8000\"\n",
-    )
-    .unwrap();
+    write_caller_chart(
+        infra.path(),
+        "foreman",
+        "SD_URL",
+        "sdUrl",
+        &[
+            ("dev", "http://image-sd.dev.svc.cluster.local:8000"),
+            ("qa", "http://image-sd.qa.svc.cluster.local:8000"),
+        ],
+    );
+    write_service(infra.path(), "image-sd", "image-sd", 8000);
     init_commit(server.path());
     init_commit(caller.path());
     init_commit(infra.path());
@@ -212,6 +250,9 @@ fn overlay_contexts_do_not_cross_confirm() {
             e.location_value.contains(&e.context),
             "cross-context leak: {e:?}"
         );
+        assert_eq!(e.location_key, "SD_URL", "{e:?}");
+        assert!(!e.config_path.is_empty(), "{e:?}");
+        assert!(!e.target_path.is_empty(), "{e:?}");
     }
 }
 
@@ -233,25 +274,22 @@ fn helper_paths_and_overlay_can_verify_gateway_hop() {
     .unwrap();
     fs::write(
         gateway.path().join("router.py"),
-        "def submit_path(media_type):\n    return \"/v1/video/jobs\"\n",
+        "from config import KEEPSAKE_SD_URL\ndef submit_path(media_type):\n    return \"/v1/video/jobs\"\ndef backend_url():\n    return KEEPSAKE_SD_URL\n",
     )
     .unwrap();
     fs::write(
         gateway.path().join("app.py"),
-        "import httpx\nasync def submit_job(backend, submit):\n    async with httpx.AsyncClient() as client:\n        return await client.post(f\"{backend}{submit}\")\n",
+        "import httpx\nfrom router import backend_url, submit_path\nasync def submit_job():\n    backend = backend_url()\n    submit = submit_path(\"video\")\n    async with httpx.AsyncClient() as client:\n        return await client.post(f\"{backend}{submit}\")\n",
     )
     .unwrap();
-    fs::create_dir_all(infra.path().join("charts/image-sd/templates")).unwrap();
-    fs::write(
-        infra.path().join("charts/image-sd/templates/service.yaml"),
-        "kind: Service\nmetadata:\n  name: image-sd\nspec:\n  ports:\n    - port: 8000\n",
-    )
-    .unwrap();
-    fs::write(
-        infra.path().join("charts/image-sd/values-dev.yaml"),
-        "keepsakeSDUrl: \"http://image-sd.dev.svc.cluster.local:8000\"\n",
-    )
-    .unwrap();
+    write_caller_chart(
+        infra.path(),
+        "keepsake-media",
+        "KEEPSAKE_SD_URL",
+        "keepsakeSDUrl",
+        &[("dev", "http://image-sd.dev.svc.cluster.local:8000")],
+    );
+    write_service(infra.path(), "image-sd", "image-sd", 8000);
     init_commit(server.path());
     init_commit(gateway.path());
     init_commit(infra.path());
@@ -265,6 +303,11 @@ fn helper_paths_and_overlay_can_verify_gateway_hop() {
                 && e.path_template == "/v1/video/jobs"
                 && e.confidence == "verified_static"
                 && e.context == "dev"
+                && e.location_key == "KEEPSAKE_SD_URL"
+                && e.helper_function == "submit_path"
+                && !e.helper_path.is_empty()
+                && !e.config_path.is_empty()
+                && !e.target_path.is_empty()
         }),
         "{edges:?}"
     );
@@ -277,13 +320,18 @@ fn file_url_without_shared_contract_is_incompatible() {
     let consumer = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();
     fs::write(
+        producer.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get(\"/jobs/{job_id}\")\ndef poll():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
         producer.path().join("storage.py"),
         "def image_uri(p):\n    return f\"file://{p}\"\n",
     )
     .unwrap();
     fs::write(
         consumer.path().join("client.py"),
-        "import httpx\ndef poll():\n    return httpx.get(\"http://producer/jobs/1\")\n",
+        "import httpx\ndef poll(job_id):\n    return httpx.get(f\"http://image-sd/jobs/{job_id}\")\n",
     )
     .unwrap();
     fs::create_dir_all(other.path().join("charts/tools")).unwrap();
@@ -304,6 +352,8 @@ fn file_url_without_shared_contract_is_incompatible() {
             f.producer_repo == "image-sd"
                 && f.consumer_repo == "foreman"
                 && f.kind == "incompatible_cross_container"
+                && !f.producer_path.is_empty()
+                && !f.consumer_path.is_empty()
         }),
         "{findings:?}"
     );
@@ -334,4 +384,347 @@ fn linked_evidence_is_scrubbed() {
         assert!(!v.object_id.0.contains("s3cret"));
     }
     db.close().unwrap();
+}
+
+#[test]
+fn same_config_filename_in_other_repo_is_not_used() {
+    let store = tempfile::tempdir().unwrap();
+    let server = tempfile::tempdir().unwrap();
+    let caller = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let infra = tempfile::tempdir().unwrap();
+    fs::write(
+        server.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/v1/video/jobs\")\ndef submit():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("config.py"),
+        "import os\nSD_URL: str = os.getenv(\"SD_URL\", \"\")\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("client.py"),
+        "import httpx\ndef submit():\n    return httpx.post(f\"{SD_URL}/v1/video/jobs\")\n",
+    )
+    .unwrap();
+    fs::write(
+        other.path().join("config.py"),
+        "import os\nOTHER_URL: str = os.getenv(\"OTHER_URL\", \"\")\n",
+    )
+    .unwrap();
+    write_caller_chart(
+        infra.path(),
+        "foreman",
+        "SD_URL",
+        "sdUrl",
+        &[("dev", "http://image-sd.dev.svc.cluster.local:8000")],
+    );
+    write_caller_chart(
+        infra.path(),
+        "other",
+        "OTHER_URL",
+        "otherUrl",
+        &[("dev", "http://unrelated.dev.svc.cluster.local:8000")],
+    );
+    write_service(infra.path(), "image-sd", "image-sd", 8000);
+    init_commit(server.path());
+    init_commit(caller.path());
+    init_commit(other.path());
+    init_commit(infra.path());
+    index_repo(store.path(), server.path(), "image-sd");
+    index_repo(store.path(), caller.path(), "foreman");
+    index_repo(store.path(), other.path(), "other");
+    index_repo(store.path(), infra.path(), "dpk-infra");
+    let edges = load_edges(store.path());
+    assert!(
+        edges.iter().any(|e| {
+            e.from_repo == "foreman"
+                && e.location_key == "SD_URL"
+                && e.confidence == "verified_static"
+        }),
+        "{edges:?}"
+    );
+    assert!(
+        edges
+            .iter()
+            .filter(|e| e.from_repo == "foreman")
+            .all(|e| e.location_key != "OTHER_URL"),
+        "{edges:?}"
+    );
+}
+
+#[test]
+fn unrelated_url_setting_is_not_bound() {
+    let store = tempfile::tempdir().unwrap();
+    let server = tempfile::tempdir().unwrap();
+    let caller = tempfile::tempdir().unwrap();
+    let infra = tempfile::tempdir().unwrap();
+    fs::write(
+        server.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/v1/video/jobs\")\ndef submit():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("config.py"),
+        "import os\nSD_URL: str = os.getenv(\"SD_URL\", \"\")\nOTHER_URL: str = os.getenv(\"OTHER_URL\", \"\")\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("client.py"),
+        "import httpx\ndef submit():\n    return httpx.post(f\"{SD_URL}/v1/video/jobs\")\n",
+    )
+    .unwrap();
+    write_caller_chart(
+        infra.path(),
+        "foreman",
+        "OTHER_URL",
+        "otherUrl",
+        &[("dev", "http://unrelated.dev.svc.cluster.local:8000")],
+    );
+    write_service(infra.path(), "image-sd", "image-sd", 8000);
+    write_service(infra.path(), "unrelated", "unrelated", 8000);
+    init_commit(server.path());
+    init_commit(caller.path());
+    init_commit(infra.path());
+    index_repo(store.path(), server.path(), "image-sd");
+    index_repo(store.path(), caller.path(), "foreman");
+    index_repo(store.path(), infra.path(), "dpk-infra");
+    let edges = load_edges(store.path());
+    assert!(
+        edges
+            .iter()
+            .filter(|e| e.from_repo == "foreman")
+            .all(|e| e.confidence != "verified_static" && e.location_key != "OTHER_URL"),
+        "{edges:?}"
+    );
+}
+
+#[test]
+fn overlapping_dns_names_do_not_confirm() {
+    let store = tempfile::tempdir().unwrap();
+    let server = tempfile::tempdir().unwrap();
+    let caller = tempfile::tempdir().unwrap();
+    let infra = tempfile::tempdir().unwrap();
+    fs::write(
+        server.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/v1/video/jobs\")\ndef submit():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("config.py"),
+        "import os\nSD_URL: str = os.getenv(\"SD_URL\", \"\")\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("client.py"),
+        "import httpx\ndef submit():\n    return httpx.post(f\"{SD_URL}/v1/video/jobs\")\n",
+    )
+    .unwrap();
+    write_caller_chart(
+        infra.path(),
+        "foreman",
+        "SD_URL",
+        "sdUrl",
+        &[("dev", "http://image-sd.dev.svc.cluster.local:8000")],
+    );
+    write_service(infra.path(), "sd", "sd", 8000);
+    init_commit(server.path());
+    init_commit(caller.path());
+    init_commit(infra.path());
+    index_repo(store.path(), server.path(), "image-sd");
+    index_repo(store.path(), caller.path(), "foreman");
+    index_repo(store.path(), infra.path(), "dpk-infra");
+    let edges = load_edges(store.path());
+    assert!(
+        edges
+            .iter()
+            .filter(|e| e.from_repo == "foreman")
+            .all(|e| e.confidence != "verified_static"),
+        "{edges:?}"
+    );
+}
+
+#[test]
+fn wrong_service_port_is_not_verified() {
+    let store = tempfile::tempdir().unwrap();
+    let server = tempfile::tempdir().unwrap();
+    let caller = tempfile::tempdir().unwrap();
+    let infra = tempfile::tempdir().unwrap();
+    fs::write(
+        server.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/v1/video/jobs\")\ndef submit():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("config.py"),
+        "import os\nSD_URL: str = os.getenv(\"SD_URL\", \"\")\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("client.py"),
+        "import httpx\ndef submit():\n    return httpx.post(f\"{SD_URL}/v1/video/jobs\")\n",
+    )
+    .unwrap();
+    write_caller_chart(
+        infra.path(),
+        "foreman",
+        "SD_URL",
+        "sdUrl",
+        &[("dev", "http://image-sd.dev.svc.cluster.local:8000")],
+    );
+    write_service(infra.path(), "image-sd", "image-sd", 9000);
+    init_commit(server.path());
+    init_commit(caller.path());
+    init_commit(infra.path());
+    index_repo(store.path(), server.path(), "image-sd");
+    index_repo(store.path(), caller.path(), "foreman");
+    index_repo(store.path(), infra.path(), "dpk-infra");
+    let edges = load_edges(store.path());
+    assert!(
+        edges
+            .iter()
+            .filter(|e| e.from_repo == "foreman")
+            .all(|e| e.confidence != "verified_static"),
+        "{edges:?}"
+    );
+}
+
+#[test]
+fn direct_and_gateway_hops_keep_own_targets() {
+    let store = tempfile::tempdir().unwrap();
+    let sd = tempfile::tempdir().unwrap();
+    let media = tempfile::tempdir().unwrap();
+    let caller = tempfile::tempdir().unwrap();
+    let infra = tempfile::tempdir().unwrap();
+    fs::write(
+        sd.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/v1/video/jobs\")\ndef submit():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        media.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/jobs\")\ndef submit():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("config.py"),
+        "import os\nSD_URL: str = os.getenv(\"SD_URL\", \"\")\nMEDIA_URL: str = os.getenv(\"MEDIA_URL\", \"\")\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("client.py"),
+        "import httpx\ndef direct():\n    return httpx.post(f\"{SD_URL}/v1/video/jobs\")\ndef gateway():\n    return httpx.post(f\"{MEDIA_URL}/jobs\")\n",
+    )
+    .unwrap();
+    write_caller_chart(
+        infra.path(),
+        "foreman",
+        "SD_URL",
+        "sdUrl",
+        &[("dev", "http://image-sd.dev.svc.cluster.local:8000")],
+    );
+    fs::write(
+        infra.path().join("charts/foreman/templates/deployment.yaml"),
+        "kind: Deployment\nmetadata:\n  name: foreman\nspec:\n  template:\n    spec:\n      containers:\n        - name: foreman\n          image: foreman:dev\n          env:\n            - name: SD_URL\n              value: {{ .Values.sdUrl }}\n            - name: MEDIA_URL\n              value: {{ .Values.mediaUrl }}\n",
+    )
+    .unwrap();
+    fs::write(
+        infra.path().join("charts/foreman/values-dev.yaml"),
+        "sdUrl: \"http://image-sd.dev.svc.cluster.local:8000\"\nmediaUrl: \"http://keepsake-media.dev.svc.cluster.local:8080\"\n",
+    )
+    .unwrap();
+    write_service(infra.path(), "image-sd", "image-sd", 8000);
+    write_service(infra.path(), "keepsake-media", "keepsake-media", 8080);
+    init_commit(sd.path());
+    init_commit(media.path());
+    init_commit(caller.path());
+    init_commit(infra.path());
+    index_repo(store.path(), sd.path(), "image-sd");
+    index_repo(store.path(), media.path(), "keepsake-media");
+    index_repo(store.path(), caller.path(), "foreman");
+    index_repo(store.path(), infra.path(), "dpk-infra");
+    let edges = load_edges(store.path());
+    assert!(
+        edges.iter().any(|e| {
+            e.from_repo == "foreman"
+                && e.location_key == "SD_URL"
+                && e.to_repo == "image-sd"
+                && e.confidence == "verified_static"
+        }),
+        "{edges:?}"
+    );
+    assert!(
+        edges.iter().any(|e| {
+            e.from_repo == "foreman"
+                && e.location_key == "MEDIA_URL"
+                && e.to_repo == "keepsake-media"
+                && e.confidence == "verified_static"
+        }),
+        "{edges:?}"
+    );
+}
+
+#[test]
+fn unrelated_cache_path_does_not_create_storage_finding() {
+    let store = tempfile::tempdir().unwrap();
+    let producer = tempfile::tempdir().unwrap();
+    let consumer = tempfile::tempdir().unwrap();
+    fs::write(
+        producer.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get(\"/health\")\ndef health():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        producer.path().join("cache.py"),
+        "CACHE_DIR = \"/tmp/cache\"\n",
+    )
+    .unwrap();
+    fs::write(
+        consumer.path().join("client.py"),
+        "import httpx\ndef health():\n    return httpx.get(\"http://image-sd/health\")\n",
+    )
+    .unwrap();
+    init_commit(producer.path());
+    init_commit(consumer.path());
+    index_repo(store.path(), producer.path(), "image-sd");
+    index_repo(store.path(), consumer.path(), "foreman");
+    let findings = load_findings(store.path());
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn third_repo_unrelated_call_does_not_create_storage_finding() {
+    let store = tempfile::tempdir().unwrap();
+    let producer = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let third = tempfile::tempdir().unwrap();
+    fs::write(
+        producer.path().join("storage.py"),
+        "def image_uri(p):\n    return f\"file://{p}\"\n",
+    )
+    .unwrap();
+    fs::write(
+        other.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get(\"/health\")\ndef health():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        third.path().join("client.py"),
+        "import httpx\ndef health():\n    return httpx.get(\"http://other/health\")\n",
+    )
+    .unwrap();
+    init_commit(producer.path());
+    init_commit(other.path());
+    init_commit(third.path());
+    index_repo(store.path(), producer.path(), "image-sd");
+    index_repo(store.path(), other.path(), "other");
+    index_repo(store.path(), third.path(), "tools");
+    let findings = load_findings(store.path());
+    assert!(
+        findings
+            .iter()
+            .all(|f| !(f.producer_repo == "image-sd" && f.consumer_repo == "tools")),
+        "{findings:?}"
+    );
 }

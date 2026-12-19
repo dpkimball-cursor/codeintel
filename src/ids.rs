@@ -185,6 +185,39 @@ pub fn prefix_path_helper(name: &str) -> String {
     format!("code://path-helper/{name}/")
 }
 
+pub fn location_helper_id(
+    repo: &str,
+    path: &str,
+    function: &str,
+    key: &str,
+    line: u32,
+) -> ObjectId {
+    ObjectId::new(format!(
+        "code://loc-helper/{repo}/{path}/{function}/{key}/{line}"
+    ))
+}
+
+pub fn prefix_location_helper(name: &str) -> String {
+    format!("code://loc-helper/{name}/")
+}
+
+pub fn name_bind_id(
+    repo: &str,
+    path: &str,
+    function: &str,
+    name: &str,
+    callee: &str,
+    line: u32,
+) -> ObjectId {
+    ObjectId::new(format!(
+        "code://name-bind/{repo}/{path}/{function}/{name}/{callee}/{line}"
+    ))
+}
+
+pub fn prefix_name_bind(name: &str) -> String {
+    format!("code://name-bind/{name}/")
+}
+
 pub fn runtime_edge_id(
     from_repo: &str,
     path: &str,
@@ -202,9 +235,15 @@ pub fn prefix_runtime() -> String {
     "code://runtime/".into()
 }
 
-pub fn storage_finding_id(producer_repo: &str, consumer_repo: &str, context: &str) -> ObjectId {
+pub fn storage_finding_id(
+    producer_repo: &str,
+    consumer_repo: &str,
+    context: &str,
+    producer_path: &str,
+    producer_line: u32,
+) -> ObjectId {
     ObjectId::new(format!(
-        "code://storage-finding/{producer_repo}/{consumer_repo}/{context}"
+        "code://storage-finding/{producer_repo}/{consumer_repo}/{context}/{producer_path}/{producer_line}"
     ))
 }
 

@@ -1,7 +1,7 @@
 use crate::model::{SymbolKind, Visibility};
 use crate::parser::{
-    ConfigReadIr, FileIr, HttpClientIr, HttpEndpointIr, LanguageParser, PathHelperIr,
-    StorageFactIr, SymbolIr,
+    ConfigReadIr, FileIr, HttpClientIr, HttpEndpointIr, LanguageParser, LocationHelperIr,
+    NameBindIr, PathHelperIr, StorageFactIr, SymbolIr,
 };
 use crate::redact::scrub_http_text;
 use std::collections::HashSet;
@@ -67,14 +67,16 @@ impl LanguageParser for PythonParser {
         let mut config_reads = Vec::new();
         let mut storage_facts = Vec::new();
         let mut path_helpers = Vec::new();
-        collect_python_runtime(
-            root,
-            bytes,
-            in_test_file,
-            &mut config_reads,
-            &mut storage_facts,
-            &mut path_helpers,
-        );
+        let mut location_helpers = Vec::new();
+        let mut name_binds = Vec::new();
+        let mut runtime = RuntimeCollect {
+            config_reads: &mut config_reads,
+            storage_facts: &mut storage_facts,
+            path_helpers: &mut path_helpers,
+            location_helpers: &mut location_helpers,
+            name_binds: &mut name_binds,
+        };
+        collect_python_runtime(root, bytes, in_test_file, "", &mut runtime);
         FileIr {
             language: "python".into(),
             module: Some(self.module_path.clone()),
@@ -86,6 +88,8 @@ impl LanguageParser for PythonParser {
             config_reads,
             storage_facts,
             path_helpers,
+            location_helpers,
+            name_binds,
             parse_error: if root.has_error() {
                 Some("python parse error".into())
             } else {
@@ -107,35 +111,54 @@ struct HttpContext {
     imported_sqlmodel_session: bool,
 }
 
+struct RuntimeCollect<'a> {
+    config_reads: &'a mut Vec<ConfigReadIr>,
+    storage_facts: &'a mut Vec<StorageFactIr>,
+    path_helpers: &'a mut Vec<PathHelperIr>,
+    location_helpers: &'a mut Vec<LocationHelperIr>,
+    name_binds: &'a mut Vec<NameBindIr>,
+}
+
 fn collect_python_runtime(
     node: Node,
     src: &[u8],
     in_test_file: bool,
-    config_reads: &mut Vec<ConfigReadIr>,
-    storage_facts: &mut Vec<StorageFactIr>,
-    path_helpers: &mut Vec<PathHelperIr>,
+    current_fn: &str,
+    out: &mut RuntimeCollect<'_>,
 ) {
     match node.kind() {
         "call" => {
             if let Some(read) = getenv_read(node, src, in_test_file) {
-                config_reads.push(read);
+                out.config_reads.push(read);
             }
         }
         "assignment" => {
             if let Some(read) = settings_assignment(node, src, in_test_file) {
-                config_reads.push(read);
+                out.config_reads.push(read);
             }
             if let Some(fact) = path_assignment(node, src, in_test_file) {
-                storage_facts.push(fact);
+                out.storage_facts.push(fact);
+            }
+            if let Some(bind) = name_bind_from_assignment(node, src, current_fn, in_test_file) {
+                out.name_binds.push(bind);
             }
         }
         "function_definition" => {
-            path_helpers.extend(path_helpers_from_fn(node, src, in_test_file));
+            out.path_helpers
+                .extend(path_helpers_from_fn(node, src, in_test_file));
+            out.location_helpers
+                .extend(location_helpers_from_fn(node, src, in_test_file));
+            if let Some(name) = field_text(node, "name", src) {
+                if let Some(body) = node.child_by_field_name("body") {
+                    collect_python_runtime(body, src, in_test_file, &name, out);
+                }
+                return;
+            }
         }
         "string" => {
             let value = string_literal_value(node, src);
             if value.contains("file://") {
-                storage_facts.push(StorageFactIr {
+                out.storage_facts.push(StorageFactIr {
                     kind: "file_url".into(),
                     name: "file://".into(),
                     structural_value: crate::redact::scrub_http_text(&value),
@@ -144,7 +167,7 @@ fn collect_python_runtime(
                     in_test: in_test_file,
                 });
             } else if value.starts_with("s3://") {
-                storage_facts.push(StorageFactIr {
+                out.storage_facts.push(StorageFactIr {
                     kind: "s3".into(),
                     name: "s3".into(),
                     structural_value: crate::redact::scrub_http_text(&value),
@@ -158,14 +181,7 @@ fn collect_python_runtime(
     }
     let mut c = node.walk();
     for child in node.children(&mut c) {
-        collect_python_runtime(
-            child,
-            src,
-            in_test_file,
-            config_reads,
-            storage_facts,
-            path_helpers,
-        );
+        collect_python_runtime(child, src, in_test_file, current_fn, out);
     }
 }
 
@@ -237,6 +253,119 @@ fn path_assignment(node: Node, src: &[u8], in_test: bool) -> Option<StorageFactI
         line: node.start_position().row as u32 + 1,
         in_test,
     })
+}
+
+fn location_helpers_from_fn(func: Node, src: &[u8], in_test: bool) -> Vec<LocationHelperIr> {
+    let Some(name) = field_text(func, "name", src) else {
+        return Vec::new();
+    };
+    let Some(body) = func.child_by_field_name("body") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    collect_return_keys(body, src, &name, in_test, &mut out);
+    out
+}
+
+fn collect_return_keys(
+    node: Node,
+    src: &[u8],
+    function: &str,
+    in_test: bool,
+    out: &mut Vec<LocationHelperIr>,
+) {
+    if node.kind() == "return_statement" {
+        if let Some(expr) = node.named_child(0) {
+            if let Some(key) = location_key_from_expr(expr, src) {
+                out.push(LocationHelperIr {
+                    function: function.to_string(),
+                    key,
+                    line: node.start_position().row as u32 + 1,
+                    in_test,
+                });
+            }
+        }
+    }
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        collect_return_keys(child, src, function, in_test, out);
+    }
+}
+
+fn location_key_from_expr(node: Node, src: &[u8]) -> Option<String> {
+    match node.kind() {
+        "identifier" => {
+            let name = node_text(node, src);
+            if is_env_key(&name) {
+                Some(name)
+            } else {
+                None
+            }
+        }
+        "attribute" => {
+            let text = node_text(node, src);
+            let leaf = text.rsplit('.').next().unwrap_or("");
+            if is_env_key(leaf) {
+                Some(leaf.to_string())
+            } else {
+                None
+            }
+        }
+        "parenthesized_expression" => node
+            .named_child(0)
+            .and_then(|n| location_key_from_expr(n, src)),
+        _ => None,
+    }
+}
+
+fn name_bind_from_assignment(
+    node: Node,
+    src: &[u8],
+    current_fn: &str,
+    in_test: bool,
+) -> Option<NameBindIr> {
+    if current_fn.is_empty() {
+        return None;
+    }
+    let left = node.child_by_field_name("left")?;
+    let name = binding_name(left, src)?;
+    let right = node.child_by_field_name("right")?;
+    let callee = callee_leaf(right, src)?;
+    Some(NameBindIr {
+        function: current_fn.to_string(),
+        name,
+        callee,
+        line: node.start_position().row as u32 + 1,
+        in_test,
+    })
+}
+
+fn callee_leaf(node: Node, src: &[u8]) -> Option<String> {
+    match node.kind() {
+        "identifier" => {
+            let name = node_text(node, src);
+            if is_valid_identifier(&name) {
+                Some(name)
+            } else {
+                None
+            }
+        }
+        "attribute" => {
+            let text = node_text(node, src);
+            let leaf = text.rsplit('.').next().unwrap_or("");
+            if is_valid_identifier(leaf) {
+                Some(leaf.to_string())
+            } else {
+                None
+            }
+        }
+        "call" => node
+            .child_by_field_name("function")
+            .and_then(|f| callee_leaf(f, src)),
+        "await" => node.named_child(0).and_then(|n| callee_leaf(n, src)),
+        "parenthesized_expression" => node.named_child(0).and_then(|n| callee_leaf(n, src)),
+        _ => None,
+    }
 }
 
 fn path_helpers_from_fn(func: Node, src: &[u8], in_test: bool) -> Vec<PathHelperIr> {

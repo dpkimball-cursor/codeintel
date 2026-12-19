@@ -7,15 +7,16 @@ use crate::error::{CodeintelError, Result};
 use crate::git_sync::{self, FileDelta, GitHead, TrackedFile};
 use crate::ids::{
     config_binding_id, config_id, crate_id, doc_id, edge_id, file_id, http_client_id,
-    http_endpoint_id, module_id, path_helper_id, repo_id, resource_id, storage_id, symbol_id,
-    sync_id, workload_id, ACTOR, NAMESPACE, REL_AT_COMMIT, REL_CALLS, REL_CONTAINS, REL_DEFINED_IN,
-    REL_DEPENDS_ON, REL_IMPLEMENTS, REL_IMPORTS, REL_IN_REPO, REL_PARENT_OF, REL_REFERENCES,
+    http_endpoint_id, location_helper_id, module_id, name_bind_id, path_helper_id, repo_id,
+    resource_id, storage_id, symbol_id, sync_id, workload_id, ACTOR, NAMESPACE, REL_AT_COMMIT,
+    REL_CALLS, REL_CONTAINS, REL_DEFINED_IN, REL_DEPENDS_ON, REL_IMPLEMENTS, REL_IMPORTS,
+    REL_IN_REPO, REL_PARENT_OF, REL_REFERENCES,
 };
 use crate::infra_extract::{extract_resources, extract_workloads};
 use crate::model::{
     CommitRecord, ConfigBindingRecord, CrateRecord, DocRecord, FileRecord, HttpClientRecord,
-    HttpEndpointRecord, ModuleRecord, PathHelperRecord, RepoRecord, ResourceRecord,
-    StorageContractRecord, SymbolRecord, SyncBookmark, WorkloadRecord,
+    HttpEndpointRecord, LocationHelperRecord, ModuleRecord, NameBindRecord, PathHelperRecord,
+    RepoRecord, ResourceRecord, StorageContractRecord, SymbolRecord, SyncBookmark, WorkloadRecord,
 };
 use crate::parser::{detect_language, FileIr, LanguageParser};
 use crate::python_parser::{python_module_path, PythonParser};
@@ -63,7 +64,7 @@ pub fn index(opts: IndexOptions) -> Result<IndexStats> {
             .unwrap_or_else(|| "repo".into())
     });
     std::fs::create_dir_all(&opts.store_path)?;
-    let store = BinderStore::open(&opts.store_path)?;
+    let store = open_binder(&opts.store_path)?;
     store.register_namespace(NAMESPACE, ACTOR)?;
     let mut stats = index_into(&store, &opts.repo_root, &name)?;
     stats.store_bytes = dir_size(&opts.store_path)?;
@@ -857,6 +858,33 @@ fn persist_runtime_facts(
         put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
         add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
     }
+    for helper in &ir.location_helpers {
+        let rec = LocationHelperRecord {
+            file_path: path.to_string(),
+            function: helper.function.clone(),
+            key: helper.key.clone(),
+            line: helper.line,
+            in_test: helper.in_test,
+            sha: sha.to_string(),
+        };
+        let id = location_helper_id(name, path, &rec.function, &rec.key, rec.line);
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
+    for bind in &ir.name_binds {
+        let rec = NameBindRecord {
+            file_path: path.to_string(),
+            function: bind.function.clone(),
+            name: bind.name.clone(),
+            callee: bind.callee.clone(),
+            line: bind.line,
+            in_test: bind.in_test,
+            sha: sha.to_string(),
+        };
+        let id = name_bind_id(name, path, &rec.function, &rec.name, &rec.callee, rec.line);
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
     Ok(())
 }
 
@@ -896,6 +924,20 @@ fn tombstone_runtime_file(
     }
     for v in store.list(&crate::ids::prefix_path_helper(name))? {
         if let Ok(rec) = decode::<PathHelperRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_location_helper(name))? {
+        if let Ok(rec) = decode::<LocationHelperRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_name_bind(name))? {
+        if let Ok(rec) = decode::<NameBindRecord>(&v) {
             if rec.file_path == path {
                 tx.delete_object(v.object_id.clone());
             }
@@ -1097,7 +1139,25 @@ fn walk_size(p: &Path) -> u64 {
 
 /// Open an existing store for queries.
 pub fn open_store(path: &Path) -> Result<BinderStore> {
-    Ok(BinderStore::open(path)?)
+    open_binder(path)
+}
+
+/// bindb exclusive flock can still read as held for a brief window after close
+/// when another thread in the same process reopens a different store, or when
+/// the same store is reopened immediately. Retry a bounded number of times.
+fn open_binder(path: &Path) -> Result<BinderStore> {
+    let mut delay_ms = 5u64;
+    for attempt in 0..12 {
+        match BinderStore::open(path) {
+            Ok(store) => return Ok(store),
+            Err(bindb::StoreError::StoreLocked) if attempt + 1 < 12 => {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                delay_ms = (delay_ms * 2).min(40);
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(CodeintelError::Store(bindb::StoreError::StoreLocked))
 }
 
 pub fn decode_obj<T: serde::de::DeserializeOwned>(v: &bindb::BinderObjectVersion) -> Result<T> {

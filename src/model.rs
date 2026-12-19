@@ -239,6 +239,30 @@ pub struct RuntimeEdgeRecord {
     pub evidence_path: String,
     pub evidence_line: u32,
     pub evidence_sha: String,
+    #[serde(default)]
+    pub config_repo: String,
+    #[serde(default)]
+    pub config_path: String,
+    #[serde(default)]
+    pub config_line: u32,
+    #[serde(default)]
+    pub config_sha: String,
+    #[serde(default)]
+    pub helper_function: String,
+    #[serde(default)]
+    pub helper_path: String,
+    #[serde(default)]
+    pub helper_line: u32,
+    #[serde(default)]
+    pub helper_sha: String,
+    #[serde(default)]
+    pub target_repo: String,
+    #[serde(default)]
+    pub target_path: String,
+    #[serde(default)]
+    pub target_line: u32,
+    #[serde(default)]
+    pub target_sha: String,
 }
 
 /// Storage contract finding, including incompatible cross-container transfers.
@@ -249,6 +273,22 @@ pub struct StorageFindingRecord {
     pub kind: String,
     pub detail: String,
     pub context: String,
+    #[serde(default)]
+    pub confidence: String,
+    #[serde(default)]
+    pub producer_path: String,
+    #[serde(default)]
+    pub producer_line: u32,
+    #[serde(default)]
+    pub producer_sha: String,
+    #[serde(default)]
+    pub consumer_path: String,
+    #[serde(default)]
+    pub consumer_line: u32,
+    #[serde(default)]
+    pub consumer_sha: String,
+    #[serde(default)]
+    pub asset: String,
 }
 
 /// Function that returns a path template for helper-generated client URLs.
@@ -257,6 +297,29 @@ pub struct PathHelperRecord {
     pub file_path: String,
     pub function: String,
     pub path_template: String,
+    pub line: u32,
+    pub in_test: bool,
+    pub sha: String,
+}
+
+/// Function that returns a settings/env location key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocationHelperRecord {
+    pub file_path: String,
+    pub function: String,
+    pub key: String,
+    pub line: u32,
+    pub in_test: bool,
+    pub sha: String,
+}
+
+/// Local assignment that binds a name to a helper or location key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NameBindRecord {
+    pub file_path: String,
+    pub function: String,
+    pub name: String,
+    pub callee: String,
     pub line: u32,
     pub in_test: bool,
     pub sha: String,
