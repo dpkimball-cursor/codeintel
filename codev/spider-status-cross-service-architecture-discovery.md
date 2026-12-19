@@ -12,8 +12,8 @@ Product owner: Darin
 | Phase | Status | Exit criteria | Evidence |
 |-------|--------|---------------|----------|
 | S — Specify | **PASS** | Independent reviewer PASS | Review round 2 |
-| P — Plan | **in review** | Independent reviewer PASS | Plan submitted; implementation blocked |
-| I — Implement | blocked | Reviewer PASS per phase | Not started |
+| P — Plan | **PASS** | Independent reviewer PASS | Review P round 1 |
+| I — Implement | **I-1 in review** | Reviewer PASS for I-1 | HTTP extract + tests; I-2+ blocked |
 | D — Deploy | blocked | `make b` recorded | Not started |
 | E — Evaluate | blocked | Formal verdict vs spec | Not started |
 | R — Retro | blocked | Lessons, traceability, closure rules | Not started |

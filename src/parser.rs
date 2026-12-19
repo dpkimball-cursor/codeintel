@@ -15,6 +15,32 @@ pub struct FileIr {
     pub calls: Vec<CallIr>,
     pub references: Vec<RefIr>,
     pub impls: Vec<ImplIr>,
+    pub http_endpoints: Vec<HttpEndpointIr>,
+    pub http_clients: Vec<HttpClientIr>,
+}
+
+/// Server route extracted from source. URL text is already scrubbed.
+#[derive(Debug, Clone)]
+pub struct HttpEndpointIr {
+    pub method: String,
+    pub path_template: String,
+    pub handler: String,
+    pub line: u32,
+    pub in_test: bool,
+}
+
+/// Client call extracted from source. URL text is already scrubbed.
+#[derive(Debug, Clone)]
+pub struct HttpClientIr {
+    pub method: String,
+    pub url_expr: String,
+    pub path_template: String,
+    pub library: String,
+    pub caller: String,
+    pub line: u32,
+    pub in_test: bool,
+    /// `submit`, `poll`, or empty when unpaired.
+    pub job_role: String,
 }
 
 #[derive(Debug, Clone)]

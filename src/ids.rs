@@ -100,6 +100,24 @@ pub fn prefix_config(name: &str) -> String {
     format!("code://config/{name}/")
 }
 
+pub fn http_endpoint_id(repo: &str, path: &str, method: &str, route: &str, line: u32) -> ObjectId {
+    ObjectId::new(format!(
+        "code://http-ep/{repo}/{path}/{method}/{route}/{line}"
+    ))
+}
+
+pub fn http_client_id(repo: &str, path: &str, line: u32, method: &str) -> ObjectId {
+    ObjectId::new(format!("code://http-cl/{repo}/{path}/{line}/{method}"))
+}
+
+pub fn prefix_http_ep(name: &str) -> String {
+    format!("code://http-ep/{name}/")
+}
+
+pub fn prefix_http_cl(name: &str) -> String {
+    format!("code://http-cl/{name}/")
+}
+
 pub fn prefix_commit(name: &str) -> String {
     format!("code://commit/{name}/")
 }

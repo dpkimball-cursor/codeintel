@@ -23,8 +23,8 @@ Implement in `codeintel` only. No bindb engine changes. No live cluster reads. N
 | Phase | Status | Evidence |
 |-------|--------|----------|
 | S — Specify | PASS | `codev/reviews/cross-service-architecture-discovery-review.md` round 2 |
-| P — Plan | in review | This plan |
-| I — Implement | blocked | Starts after plan PASS; one phase at a time |
+| P — Plan | PASS | Review P round 1 |
+| I — Implement | I-1 in review | HTTP extract only; later phases blocked |
 | D — Deploy | blocked | `make b` from `codeintel/` |
 | E — Evaluate | blocked | Against spec golden corpus |
 | R — Retro | blocked | |
@@ -200,5 +200,5 @@ SQL/gRPC confirmed edges, System map UI rewrite, live cluster, PR creation.
 |-------|--------|
 | Branch | `feature/cross-service-architecture-discovery` |
 | PR | pending |
-| Status | plan in review |
+| Status | I-1 in review |
 | Deploy | not started |

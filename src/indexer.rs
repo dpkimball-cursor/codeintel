@@ -3,13 +3,14 @@ use crate::config_keys::{extract_dpk_toml, extract_env_manifest, is_dpk_toml, is
 use crate::error::{CodeintelError, Result};
 use crate::git_sync::{self, FileDelta, GitHead, TrackedFile};
 use crate::ids::{
-    config_id, crate_id, doc_id, edge_id, file_id, module_id, repo_id, symbol_id, sync_id, ACTOR,
-    NAMESPACE, REL_AT_COMMIT, REL_CALLS, REL_CONTAINS, REL_DEFINED_IN, REL_DEPENDS_ON,
-    REL_IMPLEMENTS, REL_IMPORTS, REL_IN_REPO, REL_PARENT_OF, REL_REFERENCES,
+    config_id, crate_id, doc_id, edge_id, file_id, http_client_id, http_endpoint_id, module_id,
+    repo_id, symbol_id, sync_id, ACTOR, NAMESPACE, REL_AT_COMMIT, REL_CALLS, REL_CONTAINS,
+    REL_DEFINED_IN, REL_DEPENDS_ON, REL_IMPLEMENTS, REL_IMPORTS, REL_IN_REPO, REL_PARENT_OF,
+    REL_REFERENCES,
 };
 use crate::model::{
-    CommitRecord, CrateRecord, DocRecord, FileRecord, ModuleRecord, RepoRecord, SymbolRecord,
-    SyncBookmark,
+    CommitRecord, CrateRecord, DocRecord, FileRecord, HttpClientRecord, HttpEndpointRecord,
+    ModuleRecord, RepoRecord, SymbolRecord, SyncBookmark,
 };
 use crate::parser::{detect_language, FileIr, LanguageParser};
 use crate::python_parser::{python_module_path, PythonParser};
@@ -322,6 +323,38 @@ fn index_one_file(ctx: &IndexFileCtx<'_>) -> Result<Option<(FileIr, usize)>> {
                 add_edge(&mut tx, &mut edge_ids, REL_CONTAINS, &fid, &cid, provenance);
             }
         }
+    }
+
+    for ep in &ir.http_endpoints {
+        let eid = http_endpoint_id(name, &file.path, &ep.method, &ep.path_template, ep.line);
+        let rec = HttpEndpointRecord {
+            file_path: file.path.clone(),
+            method: ep.method.clone(),
+            path_template: ep.path_template.clone(),
+            handler: ep.handler.clone(),
+            line: ep.line,
+            in_test: ep.in_test,
+            sha: head.sha.clone(),
+        };
+        put_json(&mut tx, eid.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(&mut tx, &mut edge_ids, REL_CONTAINS, &fid, &eid, provenance);
+    }
+    for cl in &ir.http_clients {
+        let cid = http_client_id(name, &file.path, cl.line, &cl.method);
+        let rec = HttpClientRecord {
+            file_path: file.path.clone(),
+            method: cl.method.clone(),
+            url_expr: cl.url_expr.clone(),
+            path_template: cl.path_template.clone(),
+            library: cl.library.clone(),
+            caller: cl.caller.clone(),
+            line: cl.line,
+            in_test: cl.in_test,
+            job_role: cl.job_role.clone(),
+            sha: head.sha.clone(),
+        };
+        put_json(&mut tx, cid.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(&mut tx, &mut edge_ids, REL_CONTAINS, &fid, &cid, provenance);
     }
 
     for sym in &ir.symbols {
@@ -684,6 +717,20 @@ fn tombstone_file(
     for v in store.list(&crate::ids::prefix_config(name))? {
         if let Ok(cfg) = decode::<crate::model::ConfigKeyRecord>(&v) {
             if cfg.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_http_ep(name))? {
+        if let Ok(ep) = decode::<HttpEndpointRecord>(&v) {
+            if ep.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_http_cl(name))? {
+        if let Ok(cl) = decode::<HttpClientRecord>(&v) {
+            if cl.file_path == path {
                 tx.delete_object(v.object_id.clone());
             }
         }

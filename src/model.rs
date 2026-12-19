@@ -129,6 +129,33 @@ pub struct ImportRecord {
     pub is_crate_local: bool,
 }
 
+/// HTTP server route extracted at index time. URL fields are scrubbed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HttpEndpointRecord {
+    pub file_path: String,
+    pub method: String,
+    pub path_template: String,
+    pub handler: String,
+    pub line: u32,
+    pub in_test: bool,
+    pub sha: String,
+}
+
+/// HTTP client call extracted at index time. URL fields are scrubbed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HttpClientRecord {
+    pub file_path: String,
+    pub method: String,
+    pub url_expr: String,
+    pub path_template: String,
+    pub library: String,
+    pub caller: String,
+    pub line: u32,
+    pub in_test: bool,
+    pub job_role: String,
+    pub sha: String,
+}
+
 /// Flattened key from `dpk.toml` (and later other manifests). Values are tokens, not blobs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigKeyRecord {

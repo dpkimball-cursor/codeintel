@@ -21,6 +21,7 @@ pub mod parser;
 pub mod python_parser;
 pub mod query;
 pub mod question_bank;
+pub mod redact;
 pub mod report;
 pub mod rust_parser;
 pub mod skills;
