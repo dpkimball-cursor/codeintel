@@ -1,0 +1,20 @@
+# SPIDER status — Cross-service architecture discovery
+
+Issue: https://github.com/dpkimball/codeintel/issues/67  
+Spec: `codev/specs/cross-service-architecture-discovery.md`  
+Branch: `feature/cross-service-architecture-discovery`  
+PR: **pending** (Darin authorization required)  
+Developer: Cursor  
+Reviewer: ChatGPT (Codex)  
+Product owner: Darin  
+
+| Phase | Status | Exit criteria | Evidence |
+|-------|--------|---------------|----------|
+| S — Specify | **in review** | Independent reviewer PASS | Spec + issue #67 pushed; waiting on `codev/reviews/` |
+| P — Plan | blocked | Independent reviewer PASS | Not started |
+| I — Implement | blocked | Reviewer PASS per phase | Not started |
+| D — Deploy | blocked | `make b` recorded | Not started |
+| E — Evaluate | blocked | Formal verdict vs spec | Not started |
+| R — Retro | blocked | Lessons, traceability, closure rules | Not started |
+
+Do not advance on silence. Do not self-approve. Do not open a PR without Darin.
