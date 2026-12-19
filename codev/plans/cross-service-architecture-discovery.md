@@ -200,8 +200,8 @@ SQL/gRPC confirmed edges, System map UI rewrite, live cluster, PR creation.
 |-------|--------|
 | Branch | `feature/cross-service-architecture-discovery` |
 | PR | pending |
-| Status | I-6 round 2 fixes submitted for review |
-| Deploy | not started |
+| Status | D recorded; E evidence submitted for independent review |
+| Deploy | `make b` from `codeintel/` on `869e0ac`: lint/test/build success; image/deploy skipped by `dpk.toml`; artifact `target/release/codeintel`. Local `make b` resolved the dirty sibling bindb 0.1.4 and temporarily rewrote `Cargo.lock`; the committed 0.1.2 lockfile was restored. Operator store and sibling bindb were not modified. |
 
 ### I-6 evidence commands
 
@@ -214,3 +214,21 @@ CODEINTEL_GOLDEN_CORPUS=1 cargo test --locked --test golden_corpus -- --nocaptur
 ```
 
 `tests/golden_corpus.rs` checks out the four pinned SHAs into detached worktrees, indexes them, and asserts required results 1–11. Controlled Foreman overlays are separate stores. A missing pinned object fails coverage. Original-corpus Foreman `KEEPSAKE_*` links stay unverified. Default `cargo test --locked` skips the corpus unless `CODEINTEL_GOLDEN_CORPUS=1`. Ordinary CI keeps an inline worker stub regression and does not require product checkouts. The pinned Foreman narrated-poem files are parsed only in the opt-in corpus. `Cargo.lock` stays on bindb 0.1.2 to match CI pin `40730ea18571f2e1ba8cc9e9c7be635a33351a37`.
+
+### E evidence matrix
+
+Temporary store `/tmp/codeintel-e-eval/store` indexed the four pinned SHAs. Queries used `scripts/codeintel` with `BINDER_AI_CODEINTEL_STORE` pointing at that store. `source_files_opened: 0`. Operator store was not used.
+
+| Result | Evidence |
+|--------|----------|
+| 1 Gateway submit/poll | Foreman `keepsake_media_client.py` POST `/jobs` line 63 and GET `/jobs/{handle.job_id}` line 91, SHA `995121e6`. Original corpus has no `verified_static` Foreman `KEEPSAKE_*` edge. Overlay coverage is in `golden_corpus.rs`. |
+| 2 Direct submit/poll | Foreman `keepsake_sd_client.py` POST `/v1/video/jobs` line 60 and GET `/v1/video/jobs/{handle.job_id}` line 87, SHA `995121e6`. Original corpus leaves these `inferred_candidate` because Foreman chart lacks the URL bind. |
+| 3 Gateway to inference | `keepsake-media` → `image-sd` POST `/v1/video/jobs` and `/v1/image/generate-panel` `verified_static` in `dev`/`qa`, evidence `keepsake_media/app.py` lines 125 and 184, SHA `c556282e`. |
+| 4 Storyboard | Foreman `storyboard_generation_service.py` line 144 → `image-sd` `/v1/image/generate-panel` `verified_static` in `qa` via `charts/foreman/values-qa.yaml`. Dev stays unverified. |
+| 5 `SD_MODEL_ID` | Helm `charts/keepsake-sd-api/templates/deployment.yaml` line 48; process env `app.py` line 59; `config_use` at `generate_panel_endpoint` line 264, `_parse_options` line 217, `submit_video_job` line 311. Image SHA `6a239709`, infra SHA `b70d88e5`. |
+| 6 `file://` finding | `incompatible_cross_container` producer `keepsake_image_sd/wan2_pipeline.py` line 70 SHA `6a239709`, forwarder `keepsake_image_sd/server/app.py` line 326, consumer `keepsake_media/app.py` line 184. |
+| 7 Provider selection | `get_animation_provider` priority `KEEPSAKE_SD_URL` → `KEEPSAKE_MEDIA_URL`, original corpus `selected: demo` in every context. Dual-URL overlay is asserted in `golden_corpus.rs`. |
+| 8 Narrated stub | `backend/app/workers/narrated_poems_worker.py` `_run_stub_operation` line 414 SHA `995121e6`. No confirmed narrated HTTP edge to media or image-sd. |
+| 9 GPU | QA `keepsake-sd-api` `nvidia.com/gpu: 1` from `charts/keepsake-sd-api/values-qa.yaml` lines 25 and 29, SHA `b70d88e5`. |
+| 10 S3 | `FOREMAN_S3_BUCKET` helm env `charts/foreman/templates/deployment.yaml` line 100 and settings `backend/app/core/config.py` line 82. |
+| 11 Federation | `architecture federation` `source_files_opened: 0`; no crate `DEPENDS_ON` rows from the four Python/Helm repos. Binder crate fixture remains in `golden_corpus.rs`. |

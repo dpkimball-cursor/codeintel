@@ -13,9 +13,9 @@ Product owner: Darin
 |-------|--------|---------------|----------|
 | S — Specify | **PASS** | Independent reviewer PASS | Review round 2 |
 | P — Plan | **PASS** | Independent reviewer PASS | Review P round 1 |
-| I — Implement | **I-6 round 2 fixes submitted** | Reviewer PASS for I-6 | I-6 round 2 REQUEST CHANGES at `722681e`; narrated-poem real-file check moved to opt-in pinned corpus; D blocked |
-| D — Deploy | blocked | `make b` recorded | Not started |
-| E — Evaluate | blocked | Formal verdict vs spec | Not started |
+| I — Implement | **PASS** | Reviewer PASS for I-6 | I-6 round 3 PASS at `869e0ac` |
+| D — Deploy | **recorded** | `make b` recorded | `make b` success on `869e0ac`; `target/release/codeintel`; image/deploy skipped by project default |
+| E — Evaluate | **submitted** | Formal verdict vs spec | Evidence matrix in the plan; waiting for independent review |
 | R — Retro | blocked | Lessons, traceability, closure rules | Not started |
 
 Do not advance on silence. Do not self-approve. Do not open a PR without Darin.
