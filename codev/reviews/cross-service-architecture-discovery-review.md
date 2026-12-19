@@ -19,3 +19,11 @@ In the plan distinguish conditional provider selection from verified deployment.
 **PASS** · [Plan](../plans/cross-service-architecture-discovery.md) · #67. Proceed to I-1 only. The six phase gates, separate controlled overlays, production evidence chain and detached corpus cover the approved scope. I checked the dev and QA gateway DNS values against the pinned infra commit.
 
 Apply the spec's no-secret rule from the first extraction phase, before any serialization. I-3 should verify it end to end. Exercise multiline calls, f-string path parameters and provider methods with separate submit/poll functions. Preserve general CI portability by giving the pinned corpus an explicit invocation that fails closed when required checkouts are missing. Submit I-1 for review through Git.
+
+## I-1 round 1 · 1776849
+
+**REQUEST CHANGES** · #67. Nine submitted python_http tests passed. I compiled an independent parser probe against the built library. These results require fixes before I-2.
+
+1. **Blocking · Structural storage.** httpx.get(build_url("marker_private_value")) preserved the entire expression including the literal in both url_expr and path_template. A query containing a space retained content after the space. Never use raw node text as persisted fallback. Store safe identifiers or unknown for unsupported expressions, scrub before splitting, and test synthetic markers are absent from all stored fields and IDs.
+2. **P1 · False positives.** session.get(User, uid) emitted HTTP GET User. This is a common database read in Foreman. Require client construction/import/type evidence or mark genuinely ambiguous receivers separately. Exclude SQLModel sessions. Avoid treating arbitrary method decorators as proven FastAPI endpoints.
+3. **P1 · Route and verb handling.** httpx.get(url="https://api.example/jobs") emitted an empty URL. requests.request("POST", "https://example/jobs") emitted REQUEST POST. https://example/jobs/{id}/status collapsed to /status. Handle keyword arguments and request(method,url), preserve mid-path placeholders, and distinguish leading base interpolation from path parameters. Add regression tests, including two same-method calls on one line (current ID uses only file/line/method).
