@@ -200,7 +200,7 @@ SQL/gRPC confirmed edges, System map UI rewrite, live cluster, PR creation.
 |-------|--------|
 | Branch | `feature/cross-service-architecture-discovery` |
 | PR | pending |
-| Status | R retro submitted; issue #67 open; PR pending |
+| Status | SPIDER review phases PASS; issue #67 open; PR pending |
 | Deploy | `make b` from `codeintel/` on `869e0ac`: lint/test/build success; image/deploy skipped by `dpk.toml`; artifact `target/release/codeintel`. Local `make b` resolved the dirty sibling bindb 0.1.4 and temporarily rewrote `Cargo.lock`; the committed 0.1.2 lockfile was restored. Operator store and sibling bindb were not modified. |
 
 ### I-6 evidence commands
