@@ -1,20 +1,26 @@
 use crate::cargo_graph::{rust_module_path, scan_workspace, WorkspaceGraph};
-use crate::config_keys::{extract_dpk_toml, extract_env_manifest, is_dpk_toml, is_env_manifest};
+use crate::config_keys::{
+    extract_dpk_toml, extract_env_manifest, extract_helm_template_bindings,
+    extract_helm_value_bindings, is_dpk_toml, is_env_manifest,
+};
 use crate::error::{CodeintelError, Result};
 use crate::git_sync::{self, FileDelta, GitHead, TrackedFile};
 use crate::ids::{
-    config_id, crate_id, doc_id, edge_id, file_id, http_client_id, http_endpoint_id, module_id,
-    repo_id, symbol_id, sync_id, ACTOR, NAMESPACE, REL_AT_COMMIT, REL_CALLS, REL_CONTAINS,
-    REL_DEFINED_IN, REL_DEPENDS_ON, REL_IMPLEMENTS, REL_IMPORTS, REL_IN_REPO, REL_PARENT_OF,
-    REL_REFERENCES,
+    config_binding_id, config_id, crate_id, doc_id, edge_id, file_id, http_client_id,
+    http_endpoint_id, module_id, path_helper_id, repo_id, resource_id, storage_id, symbol_id,
+    sync_id, workload_id, ACTOR, NAMESPACE, REL_AT_COMMIT, REL_CALLS, REL_CONTAINS, REL_DEFINED_IN,
+    REL_DEPENDS_ON, REL_IMPLEMENTS, REL_IMPORTS, REL_IN_REPO, REL_PARENT_OF, REL_REFERENCES,
 };
+use crate::infra_extract::{extract_resources, extract_workloads};
 use crate::model::{
-    CommitRecord, CrateRecord, DocRecord, FileRecord, HttpClientRecord, HttpEndpointRecord,
-    ModuleRecord, RepoRecord, SymbolRecord, SyncBookmark,
+    CommitRecord, ConfigBindingRecord, CrateRecord, DocRecord, FileRecord, HttpClientRecord,
+    HttpEndpointRecord, ModuleRecord, PathHelperRecord, RepoRecord, ResourceRecord,
+    StorageContractRecord, SymbolRecord, SyncBookmark, WorkloadRecord,
 };
 use crate::parser::{detect_language, FileIr, LanguageParser};
 use crate::python_parser::{python_module_path, PythonParser};
 use crate::rust_parser::RustParser;
+use crate::storage_extract::extract_helm_storage;
 use crate::ts_parser::{ts_module_path, TypeScriptParser};
 use bindb::{BinderStore, ObjectId, Provenance, ProvenanceSource, Transaction};
 use std::collections::HashMap;
@@ -355,6 +361,20 @@ fn index_one_file(ctx: &IndexFileCtx<'_>) -> Result<Option<(FileIr, usize)>> {
         };
         put_json(&mut tx, cid.clone(), &rec, Some(provenance.clone()))?;
         add_edge(&mut tx, &mut edge_ids, REL_CONTAINS, &fid, &cid, provenance);
+    }
+
+    if let Ok(text) = std::str::from_utf8(&bytes) {
+        persist_runtime_facts(
+            &mut tx,
+            &mut edge_ids,
+            &fid,
+            name,
+            &file.path,
+            text,
+            &ir,
+            &head.sha,
+            provenance,
+        )?;
     }
 
     for sym in &ir.symbols {
@@ -735,12 +755,142 @@ fn tombstone_file(
             }
         }
     }
+    tombstone_runtime_file(store, name, path, &mut tx)?;
     for eid in &rec.edge_ids {
         tx.delete_edge(bindb::EdgeId::new(eid.clone()));
     }
     tx.delete_object(fid);
     if !tx.is_empty() {
         store.commit_buffered(tx, ACTOR, format!("tombstone {path}"))?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn persist_runtime_facts(
+    tx: &mut Transaction,
+    edge_ids: &mut Vec<String>,
+    fid: &ObjectId,
+    name: &str,
+    path: &str,
+    text: &str,
+    ir: &FileIr,
+    sha: &str,
+    provenance: &Provenance,
+) -> Result<()> {
+    let mut bindings = extract_helm_value_bindings(path, text);
+    bindings.extend(extract_helm_template_bindings(path, text));
+    for read in &ir.config_reads {
+        bindings.push(ConfigBindingRecord {
+            file_path: path.to_string(),
+            key: read.key.clone(),
+            kind: read.kind.clone(),
+            structural_value: read.structural_value.clone(),
+            context: String::new(),
+            chart: String::new(),
+            propagates_to: String::new(),
+            line: read.line,
+            sha: String::new(),
+        });
+    }
+    for mut rec in bindings {
+        rec.sha = sha.to_string();
+        rec.file_path = path.to_string();
+        let id = config_binding_id(name, path, &rec.kind, &rec.key, &rec.context, rec.line);
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
+
+    for mut rec in extract_workloads(path, text) {
+        rec.sha = sha.to_string();
+        let id = workload_id(name, path, &rec.kind, &rec.name, &rec.context);
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
+    for mut rec in extract_resources(path, text) {
+        rec.sha = sha.to_string();
+        let id = resource_id(name, path, &rec.resource, &rec.context, rec.line);
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
+
+    let mut storage = extract_helm_storage(path, text);
+    for fact in &ir.storage_facts {
+        storage.push(StorageContractRecord {
+            file_path: path.to_string(),
+            kind: fact.kind.clone(),
+            name: fact.name.clone(),
+            structural_value: fact.structural_value.clone(),
+            role: fact.role.clone(),
+            in_test: fact.in_test,
+            context: String::new(),
+            line: fact.line,
+            sha: String::new(),
+        });
+    }
+    for mut rec in storage {
+        rec.sha = sha.to_string();
+        rec.file_path = path.to_string();
+        let id = storage_id(name, path, &rec.kind, &rec.name, rec.line);
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
+    for helper in &ir.path_helpers {
+        let rec = PathHelperRecord {
+            file_path: path.to_string(),
+            function: helper.function.clone(),
+            path_template: helper.path_template.clone(),
+            line: helper.line,
+            in_test: helper.in_test,
+            sha: sha.to_string(),
+        };
+        let id = path_helper_id(name, path, &rec.function, &rec.path_template, rec.line);
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
+    Ok(())
+}
+
+fn tombstone_runtime_file(
+    store: &BinderStore,
+    name: &str,
+    path: &str,
+    tx: &mut Transaction,
+) -> Result<()> {
+    for v in store.list(&crate::ids::prefix_cfgbind(name))? {
+        if let Ok(rec) = decode::<ConfigBindingRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_workload(name))? {
+        if let Ok(rec) = decode::<WorkloadRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_resource(name))? {
+        if let Ok(rec) = decode::<ResourceRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_storage(name))? {
+        if let Ok(rec) = decode::<StorageContractRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_path_helper(name))? {
+        if let Ok(rec) = decode::<PathHelperRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
     }
     Ok(())
 }

@@ -16,6 +16,7 @@ pub mod github_issues;
 pub mod ids;
 pub mod impact;
 pub mod indexer;
+pub mod infra_extract;
 pub mod model;
 pub mod parser;
 pub mod python_parser;
@@ -25,6 +26,7 @@ pub mod redact;
 pub mod report;
 pub mod rust_parser;
 pub mod skills;
+pub mod storage_extract;
 pub mod ts_parser;
 pub mod workflow;
 

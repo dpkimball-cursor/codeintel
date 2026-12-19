@@ -165,6 +165,72 @@ pub struct ConfigKeyRecord {
     pub value_tokens: Vec<String>,
 }
 
+/// Config binding with a scrubbed structural value. Missing values are `unknown`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigBindingRecord {
+    pub file_path: String,
+    pub key: String,
+    pub kind: String,
+    pub structural_value: String,
+    pub context: String,
+    pub chart: String,
+    pub propagates_to: String,
+    pub line: u32,
+    pub sha: String,
+}
+
+/// Kubernetes workload or Service extracted from Git Helm/manifests.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkloadRecord {
+    pub file_path: String,
+    pub kind: String,
+    pub name: String,
+    pub chart: String,
+    pub image: String,
+    pub ports: Vec<String>,
+    pub repo_alias: String,
+    pub context: String,
+    pub line: u32,
+    pub sha: String,
+}
+
+/// Declared resource request or limit, including `nvidia.com/gpu`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceRecord {
+    pub file_path: String,
+    pub workload: String,
+    pub resource: String,
+    pub quantity: String,
+    pub context: String,
+    pub line: u32,
+    pub sha: String,
+}
+
+/// Storage contract: local path, volume, `file://`, or S3 structural names.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageContractRecord {
+    pub file_path: String,
+    pub kind: String,
+    pub name: String,
+    pub structural_value: String,
+    pub role: String,
+    pub in_test: bool,
+    pub context: String,
+    pub line: u32,
+    pub sha: String,
+}
+
+/// Function that returns a path template for helper-generated client URLs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PathHelperRecord {
+    pub file_path: String,
+    pub function: String,
+    pub path_template: String,
+    pub line: u32,
+    pub in_test: bool,
+    pub sha: String,
+}
+
 /// GitHub issue fetched via `gh issue list`. Stored per codeintel repo name.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IssueRecord {

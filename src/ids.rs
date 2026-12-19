@@ -120,6 +120,61 @@ pub fn prefix_http_cl(name: &str) -> String {
     format!("code://http-cl/{name}/")
 }
 
+pub fn config_binding_id(
+    repo: &str,
+    path: &str,
+    kind: &str,
+    key: &str,
+    context: &str,
+    line: u32,
+) -> ObjectId {
+    ObjectId::new(format!(
+        "code://cfgbind/{repo}/{path}/{kind}/{key}/{context}/{line}"
+    ))
+}
+
+pub fn prefix_cfgbind(name: &str) -> String {
+    format!("code://cfgbind/{name}/")
+}
+
+pub fn workload_id(repo: &str, path: &str, kind: &str, name: &str, context: &str) -> ObjectId {
+    ObjectId::new(format!(
+        "code://workload/{repo}/{path}/{kind}/{name}/{context}"
+    ))
+}
+
+pub fn prefix_workload(name: &str) -> String {
+    format!("code://workload/{name}/")
+}
+
+pub fn resource_id(repo: &str, path: &str, resource: &str, context: &str, line: u32) -> ObjectId {
+    ObjectId::new(format!(
+        "code://resource/{repo}/{path}/{resource}/{context}/{line}"
+    ))
+}
+
+pub fn prefix_resource(name: &str) -> String {
+    format!("code://resource/{name}/")
+}
+
+pub fn storage_id(repo: &str, path: &str, kind: &str, name: &str, line: u32) -> ObjectId {
+    ObjectId::new(format!("code://storage/{repo}/{path}/{kind}/{name}/{line}"))
+}
+
+pub fn prefix_storage(name: &str) -> String {
+    format!("code://storage/{name}/")
+}
+
+pub fn path_helper_id(repo: &str, path: &str, function: &str, route: &str, line: u32) -> ObjectId {
+    ObjectId::new(format!(
+        "code://path-helper/{repo}/{path}/{function}/{route}/{line}"
+    ))
+}
+
+pub fn prefix_path_helper(name: &str) -> String {
+    format!("code://path-helper/{name}/")
+}
+
 pub fn prefix_commit(name: &str) -> String {
     format!("code://commit/{name}/")
 }

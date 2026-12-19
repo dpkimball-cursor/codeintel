@@ -1,5 +1,8 @@
 use crate::model::{SymbolKind, Visibility};
-use crate::parser::{FileIr, HttpClientIr, HttpEndpointIr, LanguageParser, SymbolIr};
+use crate::parser::{
+    ConfigReadIr, FileIr, HttpClientIr, HttpEndpointIr, LanguageParser, PathHelperIr,
+    StorageFactIr, SymbolIr,
+};
 use crate::redact::scrub_http_text;
 use std::collections::HashSet;
 use tree_sitter::{Node, Parser};
@@ -61,6 +64,17 @@ impl LanguageParser for PythonParser {
             &mut clients,
         );
         pair_submit_poll(&mut clients);
+        let mut config_reads = Vec::new();
+        let mut storage_facts = Vec::new();
+        let mut path_helpers = Vec::new();
+        collect_python_runtime(
+            root,
+            bytes,
+            in_test_file,
+            &mut config_reads,
+            &mut storage_facts,
+            &mut path_helpers,
+        );
         FileIr {
             language: "python".into(),
             module: Some(self.module_path.clone()),
@@ -69,6 +83,9 @@ impl LanguageParser for PythonParser {
             symbols,
             http_endpoints: endpoints,
             http_clients: clients,
+            config_reads,
+            storage_facts,
+            path_helpers,
             parse_error: if root.has_error() {
                 Some("python parse error".into())
             } else {
@@ -88,6 +105,196 @@ struct HttpContext {
     imported_httpx: bool,
     imported_requests: bool,
     imported_sqlmodel_session: bool,
+}
+
+fn collect_python_runtime(
+    node: Node,
+    src: &[u8],
+    in_test_file: bool,
+    config_reads: &mut Vec<ConfigReadIr>,
+    storage_facts: &mut Vec<StorageFactIr>,
+    path_helpers: &mut Vec<PathHelperIr>,
+) {
+    match node.kind() {
+        "call" => {
+            if let Some(read) = getenv_read(node, src, in_test_file) {
+                config_reads.push(read);
+            }
+        }
+        "assignment" => {
+            if let Some(read) = settings_assignment(node, src, in_test_file) {
+                config_reads.push(read);
+            }
+            if let Some(fact) = path_assignment(node, src, in_test_file) {
+                storage_facts.push(fact);
+            }
+        }
+        "function_definition" => {
+            path_helpers.extend(path_helpers_from_fn(node, src, in_test_file));
+        }
+        "string" => {
+            let value = string_literal_value(node, src);
+            if value.contains("file://") {
+                storage_facts.push(StorageFactIr {
+                    kind: "file_url".into(),
+                    name: "file://".into(),
+                    structural_value: crate::redact::scrub_http_text(&value),
+                    role: "producer".into(),
+                    line: node.start_position().row as u32 + 1,
+                    in_test: in_test_file,
+                });
+            } else if value.starts_with("s3://") {
+                storage_facts.push(StorageFactIr {
+                    kind: "s3".into(),
+                    name: "s3".into(),
+                    structural_value: crate::redact::scrub_http_text(&value),
+                    role: "producer".into(),
+                    line: node.start_position().row as u32 + 1,
+                    in_test: in_test_file,
+                });
+            }
+        }
+        _ => {}
+    }
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        collect_python_runtime(
+            child,
+            src,
+            in_test_file,
+            config_reads,
+            storage_facts,
+            path_helpers,
+        );
+    }
+}
+
+fn getenv_read(call: Node, src: &[u8], in_test: bool) -> Option<ConfigReadIr> {
+    let func = call.child_by_field_name("function")?;
+    let callee = node_text(func, src);
+    let lower = callee.to_ascii_lowercase();
+    if !(lower == "os.getenv"
+        || lower.ends_with(".getenv")
+        || lower == "os.environ.get"
+        || lower.ends_with("environ.get"))
+    {
+        return None;
+    }
+    let args = call.child_by_field_name("arguments")?;
+    let key = first_positional(args).and_then(|n| string_or_ident(n, src))?;
+    if !is_env_key(&key) {
+        return None;
+    }
+    let default = positional_args(args)
+        .get(1)
+        .copied()
+        .map(|n| structural_url(n, src))
+        .unwrap_or_else(|| "unknown".into());
+    Some(ConfigReadIr {
+        key,
+        kind: "process_env".into(),
+        structural_value: crate::config_keys::scrub_structural_value("env", &default),
+        line: call.start_position().row as u32 + 1,
+        in_test,
+    })
+}
+
+fn settings_assignment(node: Node, src: &[u8], in_test: bool) -> Option<ConfigReadIr> {
+    let left = node.child_by_field_name("left")?;
+    let name = binding_name(left, src)?;
+    if !is_env_key(&name) {
+        return None;
+    }
+    let right = node.child_by_field_name("right")?;
+    let value = match right.kind() {
+        "string" => string_literal_value(right, src),
+        "call" => getenv_read(right, src, in_test)
+            .map(|r| r.structural_value)
+            .unwrap_or_else(|| "unknown".into()),
+        _ => "unknown".into(),
+    };
+    Some(ConfigReadIr {
+        key: name,
+        kind: "settings".into(),
+        structural_value: crate::config_keys::scrub_structural_value("settings", &value),
+        line: node.start_position().row as u32 + 1,
+        in_test,
+    })
+}
+
+fn path_assignment(node: Node, src: &[u8], in_test: bool) -> Option<StorageFactIr> {
+    let text = node_text(node, src);
+    if !(text.contains("Path(") || text.contains("OUT_DIR") || text.contains("sd_out")) {
+        return None;
+    }
+    let left = node.child_by_field_name("left")?;
+    let name = binding_name(left, src).unwrap_or_else(|| "path".into());
+    Some(StorageFactIr {
+        kind: "local_path".into(),
+        name,
+        structural_value: "unknown".into(),
+        role: "producer".into(),
+        line: node.start_position().row as u32 + 1,
+        in_test,
+    })
+}
+
+fn path_helpers_from_fn(func: Node, src: &[u8], in_test: bool) -> Vec<PathHelperIr> {
+    let Some(name) = field_text(func, "name", src) else {
+        return Vec::new();
+    };
+    let Some(body) = func.child_by_field_name("body") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    collect_return_paths(body, src, &name, in_test, &mut out);
+    out
+}
+
+fn collect_return_paths(
+    node: Node,
+    src: &[u8],
+    function: &str,
+    in_test: bool,
+    out: &mut Vec<PathHelperIr>,
+) {
+    if node.kind() == "return_statement" {
+        if let Some(expr) = node.named_child(0) {
+            let value = structural_url(expr, src);
+            let path = if value.starts_with('/') {
+                value
+            } else if value.starts_with('{') {
+                // f-string path such as `/v1/video/jobs/{id}` stored structurally.
+                let raw = string_literal_value(expr, src);
+                if raw.starts_with('/') {
+                    raw
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            if path.starts_with('/') {
+                out.push(PathHelperIr {
+                    function: function.to_string(),
+                    path_template: path,
+                    line: node.start_position().row as u32 + 1,
+                    in_test,
+                });
+            }
+        }
+    }
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        collect_return_paths(child, src, function, in_test, out);
+    }
+}
+
+fn is_env_key(name: &str) -> bool {
+    name.len() >= 2
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn is_test_path(path: &str) -> bool {

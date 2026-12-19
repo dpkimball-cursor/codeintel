@@ -2,8 +2,10 @@
 //!
 //! Payloads are dotted keys plus identifier tokens (env names, Docker flags).
 //! Full extra_args strings and URLs are not stored.
+//! Structural Helm/settings values are extracted separately and scrubbed.
 
-use crate::model::ConfigKeyRecord;
+use crate::model::{ConfigBindingRecord, ConfigKeyRecord};
+use crate::redact::scrub_http_text;
 
 pub fn is_dpk_toml(path: &str) -> bool {
     let p = path.replace('\\', "/");
@@ -186,6 +188,200 @@ fn env_tokens(s: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Overlay context from a values filename: default, dev, qa, or the suffix.
+pub fn helm_values_context(path: &str) -> String {
+    let name = path
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if name == "values.yaml" || name == "values.yml" {
+        return "default".into();
+    }
+    if let Some(rest) = name.strip_prefix("values-") {
+        return rest
+            .trim_end_matches(".yaml")
+            .trim_end_matches(".yml")
+            .to_string();
+    }
+    String::new()
+}
+
+pub fn extract_helm_value_bindings(path: &str, text: &str) -> Vec<ConfigBindingRecord> {
+    if !is_helm_values_file(path) {
+        return Vec::new();
+    }
+    let context = helm_values_context(path);
+    let chart = helm_chart_dir(path).unwrap_or_default();
+    flatten_yaml_bindings(path, text, &context, &chart)
+}
+
+pub fn extract_helm_template_bindings(path: &str, text: &str) -> Vec<ConfigBindingRecord> {
+    let p = path.replace('\\', "/");
+    if !(p.contains("/templates/") || p.ends_with(".tpl")) {
+        return Vec::new();
+    }
+    let chart = helm_chart_dir(path).unwrap_or_default();
+    let mut out = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if let Some(name) = env_name_from_line(trimmed) {
+            let mut value_expr = String::new();
+            let mut values_ref = String::new();
+            if i + 1 < lines.len() {
+                let next = lines[i + 1].trim();
+                if let Some(v) = next.strip_prefix("value:") {
+                    value_expr = v.trim().to_string();
+                    values_ref = values_ref_from_expr(&value_expr);
+                }
+            }
+            let structural = if !values_ref.is_empty() {
+                values_ref.clone()
+            } else if value_expr.is_empty() {
+                "unknown".into()
+            } else {
+                scrub_structural_value(&name, &strip_helm_quotes(&value_expr))
+            };
+            out.push(ConfigBindingRecord {
+                file_path: path.to_string(),
+                key: name.clone(),
+                kind: "helm_env".into(),
+                structural_value: structural,
+                context: "template".into(),
+                chart: chart.clone(),
+                propagates_to: values_ref,
+                line: (i as u32) + 1,
+                sha: String::new(),
+            });
+        }
+        i += 1;
+    }
+    out
+}
+
+fn flatten_yaml_bindings(
+    path: &str,
+    text: &str,
+    context: &str,
+    chart: &str,
+) -> Vec<ConfigBindingRecord> {
+    let mut out = Vec::new();
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        let trimmed = line.trim();
+        if trimmed.starts_with('-') {
+            continue;
+        }
+        let Some((raw_key, raw_val)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = raw_key.trim().trim_matches('"');
+        if key.is_empty() {
+            continue;
+        }
+        while stack.last().is_some_and(|(i, _)| *i >= indent) {
+            stack.pop();
+        }
+        let dotted = if let Some((_, parent)) = stack.last() {
+            format!("{parent}.{key}")
+        } else {
+            key.to_string()
+        };
+        let val = raw_val.trim();
+        if val.is_empty() {
+            stack.push((indent, dotted));
+            continue;
+        }
+        let structural = scrub_structural_value(&dotted, &unquote(val));
+        out.push(ConfigBindingRecord {
+            file_path: path.to_string(),
+            key: dotted,
+            kind: "helm_value".into(),
+            structural_value: structural,
+            context: context.to_string(),
+            chart: chart.to_string(),
+            propagates_to: helm_value_env_name(key),
+            line: (idx as u32) + 1,
+            sha: String::new(),
+        });
+    }
+    out
+}
+
+fn helm_value_env_name(key: &str) -> String {
+    match key {
+        "sdModelId" => "SD_MODEL_ID".into(),
+        "sdOutDir" => "SD_OUT_DIR".into(),
+        "sdBackend" => "SD_BACKEND".into(),
+        "keepsakeSDUrl" => "KEEPSAKE_SD_URL".into(),
+        "storyboardInferenceUrl" => "STORYBOARD_INFERENCE_URL".into(),
+        "useS3ForPanels" => "USE_S3_FOR_PANELS".into(),
+        "bucket" => "FOREMAN_S3_BUCKET".into(),
+        "endpointUrl" => "AWS_ENDPOINT_URL".into(),
+        "keyPrefix" => "FOREMAN_S3_KEY_PREFIX".into(),
+        _ => String::new(),
+    }
+}
+
+fn env_name_from_line(trimmed: &str) -> Option<String> {
+    let rest = trimmed.strip_prefix("- name:")?.trim();
+    let name = unquote(rest);
+    if name
+        .chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && name.len() >= 2
+    {
+        Some(name)
+    } else {
+        None
+    }
+}
+
+fn values_ref_from_expr(expr: &str) -> String {
+    let Some(start) = expr.find(".Values.") else {
+        return String::new();
+    };
+    let rest = &expr[start + 8..];
+    rest.chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_')
+        .collect()
+}
+
+fn strip_helm_quotes(expr: &str) -> String {
+    expr.replace("{{", "")
+        .replace("}}", "")
+        .replace("| quote", "")
+        .trim()
+        .to_string()
+}
+
+fn unquote(s: &str) -> String {
+    s.trim().trim_matches('"').trim_matches('\'').to_string()
+}
+
+pub fn scrub_structural_value(key: &str, value: &str) -> String {
+    if value.is_empty() {
+        return "unknown".into();
+    }
+    let key_l = key.to_ascii_lowercase();
+    if key_l.contains("key")
+        || key_l.contains("token")
+        || key_l.contains("password")
+        || key_l.contains("secret")
+        || key_l.contains("credential")
+    {
+        return "redacted".into();
+    }
+    scrub_http_text(value)
 }
 
 #[cfg(test)]
