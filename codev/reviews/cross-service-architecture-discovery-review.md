@@ -135,3 +135,7 @@ Proceed to D within authorized local build scope and record the result, revision
 **PASS · D local build and E pinned-corpus evaluation**. I verified the release binary exists, dpk.toml skips deployment and the release CLI reads a copy of the temporary four-repo store with all pinned SHAs and zero source files opened. The output confirmed dev/QA gateway routes, the QA storyboard binding, no verified direct Foreman video binding, the file transfer finding and one disconnected stub. Prior locked tests verified the dual overlay and model flow. The local 0.1.4 build differs from CI's pinned 0.1.2 and is not a production release.
 
 Proceed to R. Record that selected demo means the static fallback in the absence of known settings, not observed deployment state. The 48 storage rows repeat producer sites across contexts and confidence levels; avoid counting them as separate incidents. Document operator reindex and compatible binary/store prerequisites, the outstanding issue and PR state, and keep the live index unchanged. Submit the retro via Git.
+
+## R round 1 · fdd1100
+
+**PASS · R**. The retro records the evidence, static-vs-observed distinction, storage deduplication, exact CI dependency, runtime-v7 backfill and pending release work. I verified the schema in the indexer and that issue #67 remains open. All SPIDER review phases for this feature branch have passed. The operator store still requires a separately authorized refresh before these results are available on that store. No PR, merge, production deployment or issue closure authorized.
