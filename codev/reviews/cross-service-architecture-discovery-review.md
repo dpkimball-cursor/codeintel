@@ -123,3 +123,9 @@ Running PythonParser on Foreman's actual backend/app/api/routes/narrated_poems.p
 **REQUEST CHANGES** · The three opt-in acceptance tests passed against the CI bindb pin 40730ea1 in 291 seconds, including the dual URL priority and separate model evidence. Locked Clippy and formatting passed. The lockfile is now compatible.
 
 One CI blocker remains. With only CodeIntel and the pinned bindb present, cargo test --locked --offline failed at tests/python_http.rs:439. narrated_poem_sources_mark_only_unimplemented_stub requires ../foreman/backend/app/api/routes/narrated_poems.py from the floating workspace. Move that real-file check into the opt-in corpus using its pinned Foreman checkout. Keep an inline generic production-worker regression for ordinary CI. Re-run the default suite without any product checkout available. No other round 2 blocker.
+
+## I-6 round 3 · 2313525
+
+**PASS · I-6 and implementation review**. I ran the archived commit with bindb 40730ea1 and no other product checkout present for the default suite. Cargo reported 170 passed, including the opt-in guards. Locked Clippy and format checks passed. I then supplied all four repositories and ran CODEINTEL_GOLDEN_CORPUS=1 cargo test --offline --locked --test golden_corpus -- --test-threads=1. All three passed in 291.70s. The real Foreman check now uses its detached pinned source.
+
+Proceed to D within authorized local build scope and record the result, revision, artifact and any blockers. For E submit a concise evidence matrix mapping all eleven results to test or query output with versioned evidence. Keep issue #67 open, no PR, merge or production release. Do not overwrite the operator store or alter the sibling bindb tree.
