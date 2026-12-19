@@ -13,7 +13,7 @@ use crate::model::{
     StorageFindingRecord, WorkloadRecord,
 };
 use bindb::{BinderStore, Provenance, ProvenanceSource, Transaction};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 pub fn link_runtime(store: &BinderStore) -> Result<u64> {
     let repos = list_repos(store)?;
@@ -1003,5 +1003,222 @@ pub fn runtime_index_status(
     Ok(RuntimeIndexStatus {
         missing_required_repos,
         freshness,
+    })
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RuntimeServiceNode {
+    pub repo: String,
+    pub workload: String,
+    pub kind: String,
+    pub ports: Vec<String>,
+    pub file_path: String,
+    pub sha: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct UnresolvedClient {
+    pub repo: String,
+    pub file_path: String,
+    pub method: String,
+    pub path_template: String,
+    pub line: u32,
+    pub sha: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RuntimeQuery {
+    pub services: Vec<RuntimeServiceNode>,
+    pub edges: Vec<RuntimeEdgeRecord>,
+    pub unresolved_clients: Vec<UnresolvedClient>,
+    pub incompatible_contracts: Vec<StorageFindingRecord>,
+    pub disconnected_stubs: Vec<RuntimeEdgeRecord>,
+    pub configuration_contexts: Vec<String>,
+    pub indexed_shas: Vec<RepoFreshness>,
+    pub freshness: Vec<RepoFreshness>,
+    pub missing_required_repos: Vec<String>,
+    pub primary_source: &'static str,
+    pub source_files_opened: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RuntimeEvidence {
+    pub peer_repos: Vec<String>,
+    pub evidence_paths: Vec<String>,
+    pub confidence: Vec<String>,
+    pub edges: Vec<RuntimeEdgeRecord>,
+    pub findings: Vec<StorageFindingRecord>,
+}
+
+/// Query the persisted runtime graph. Does not open application source files.
+pub fn query_runtime(store: &BinderStore, required: &[String]) -> Result<RuntimeQuery> {
+    let status = runtime_index_status(store, required)?;
+    let repos = list_repos(store)?;
+    let mut services = Vec::new();
+    let mut clients = Vec::new();
+    let mut contexts = BTreeSet::new();
+    for repo in &repos {
+        for (_, workload) in load_workloads(store, repo)? {
+            contexts.insert(workload.context.clone());
+            services.push(RuntimeServiceNode {
+                repo: repo.clone(),
+                workload: workload.name,
+                kind: workload.kind,
+                ports: workload.ports,
+                file_path: workload.file_path,
+                sha: workload.sha,
+            });
+        }
+        clients.extend(load_clients(store, repo)?);
+        for (_, binding) in load_bindings(store, repo)? {
+            if !binding.context.is_empty() {
+                contexts.insert(binding.context);
+            }
+        }
+    }
+    let mut edges = Vec::new();
+    for v in store.list(&prefix_runtime())? {
+        if let Ok(rec) = decode_obj::<RuntimeEdgeRecord>(&v) {
+            if !rec.context.is_empty() {
+                contexts.insert(rec.context.clone());
+            }
+            edges.push(rec);
+        }
+    }
+    let mut findings = Vec::new();
+    for v in store.list(&prefix_storage_finding())? {
+        if let Ok(rec) = decode_obj::<StorageFindingRecord>(&v) {
+            findings.push(rec);
+        }
+    }
+    let verified: HashSet<(String, String, u32)> = edges
+        .iter()
+        .filter(|e| e.confidence == "verified_static")
+        .map(|e| {
+            (
+                e.from_repo.clone(),
+                e.evidence_path.clone(),
+                e.evidence_line,
+            )
+        })
+        .collect();
+    let mut unresolved_clients = Vec::new();
+    for (repo, client) in clients {
+        if client.in_test {
+            continue;
+        }
+        if !verified.contains(&(repo.clone(), client.file_path.clone(), client.line)) {
+            unresolved_clients.push(UnresolvedClient {
+                repo,
+                file_path: client.file_path,
+                method: client.method,
+                path_template: client.path_template,
+                line: client.line,
+                sha: client.sha,
+            });
+        }
+    }
+    let disconnected_stubs: Vec<RuntimeEdgeRecord> = edges
+        .iter()
+        .filter(|e| e.confidence == "unresolved" || e.to_repo.is_empty())
+        .cloned()
+        .collect();
+    Ok(RuntimeQuery {
+        services,
+        edges,
+        unresolved_clients,
+        incompatible_contracts: findings,
+        disconnected_stubs,
+        configuration_contexts: contexts.into_iter().collect(),
+        indexed_shas: status.freshness.clone(),
+        freshness: status.freshness,
+        missing_required_repos: status.missing_required_repos,
+        primary_source: "bindb",
+        source_files_opened: 0,
+    })
+}
+
+pub fn runtime_evidence_for(store: &BinderStore, needle: &str) -> Result<RuntimeEvidence> {
+    let query = query_runtime(store, &[])?;
+    let needle = needle.to_lowercase();
+    let tokens: Vec<&str> = needle
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '/' && c != '_' && c != '-')
+        .filter(|t| t.len() >= 3)
+        .collect();
+    let touches = |text: &str| {
+        let text = text.to_lowercase();
+        tokens.iter().any(|t| text.contains(t))
+    };
+    let mut edges = Vec::new();
+    for edge in query.edges {
+        if touches(&edge.from_repo)
+            || touches(&edge.to_repo)
+            || touches(&edge.path_template)
+            || touches(&edge.location_key)
+            || touches(&edge.evidence_path)
+            || touches(&edge.config_path)
+            || touches(&edge.helper_path)
+            || touches(&edge.target_path)
+        {
+            edges.push(edge);
+        }
+    }
+    let mut findings = Vec::new();
+    for finding in query.incompatible_contracts {
+        if touches(&finding.producer_repo)
+            || touches(&finding.consumer_repo)
+            || touches(&finding.producer_path)
+            || touches(&finding.consumer_path)
+            || touches(&finding.asset)
+            || touches(&finding.kind)
+        {
+            findings.push(finding);
+        }
+    }
+    let mut peer_repos = BTreeSet::new();
+    let mut evidence_paths = BTreeSet::new();
+    let mut confidence = BTreeSet::new();
+    for edge in &edges {
+        peer_repos.insert(edge.from_repo.clone());
+        if !edge.to_repo.is_empty() {
+            peer_repos.insert(edge.to_repo.clone());
+        }
+        evidence_paths.insert(format!("{}:{}", edge.from_repo, edge.evidence_path));
+        if !edge.config_path.is_empty() {
+            evidence_paths.insert(format!("{}:{}", edge.config_repo, edge.config_path));
+        }
+        if !edge.helper_path.is_empty() {
+            evidence_paths.insert(format!("{}:{}", edge.from_repo, edge.helper_path));
+        }
+        if !edge.target_path.is_empty() {
+            evidence_paths.insert(format!("{}:{}", edge.target_repo, edge.target_path));
+        }
+        confidence.insert(edge.confidence.clone());
+    }
+    for finding in &findings {
+        peer_repos.insert(finding.producer_repo.clone());
+        peer_repos.insert(finding.consumer_repo.clone());
+        if !finding.producer_path.is_empty() {
+            evidence_paths.insert(format!(
+                "{}:{}",
+                finding.producer_repo, finding.producer_path
+            ));
+        }
+        if !finding.consumer_path.is_empty() {
+            evidence_paths.insert(format!(
+                "{}:{}",
+                finding.consumer_repo, finding.consumer_path
+            ));
+        }
+        if !finding.confidence.is_empty() {
+            confidence.insert(finding.confidence.clone());
+        }
+    }
+    Ok(RuntimeEvidence {
+        peer_repos: peer_repos.into_iter().collect(),
+        evidence_paths: evidence_paths.into_iter().collect(),
+        confidence: confidence.into_iter().collect(),
+        edges,
+        findings,
     })
 }

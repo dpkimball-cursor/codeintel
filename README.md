@@ -57,6 +57,7 @@ cargo run --release -- doctrine --store ./store --name my-repo
 cargo run --release -- doctrine --store ./store --name my-repo --profile binder
 cargo run --release -- architecture --store ./store summary
 cargo run --release -- architecture --store ./store plan --request "change src/lib.rs"
+cargo run --release -- architecture --store ./store runtime --required my-repo
 ```
 
 Binder Desktop / multi-repo federation examples (operator overlay — not required defaults):

@@ -105,3 +105,94 @@ fn architecture_api_reasons_from_bindb_after_trees_removed() {
     assert!(!plan.rules_must_remain_satisfied.is_empty());
     arch.close().unwrap();
 }
+
+fn init_runtime_repo(dir: &Path, body: &str) {
+    fs::write(dir.join("app.py"), body).unwrap();
+    git(dir, &["init", "-b", "master"]);
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-m", "init"]);
+}
+
+#[test]
+fn architecture_runtime_plan_and_impact_from_bindb_after_trees_removed() {
+    let server = tempfile::tempdir().unwrap();
+    let caller = tempfile::tempdir().unwrap();
+    init_runtime_repo(
+        server.path(),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/jobs\")\ndef submit():\n    pass\n",
+    );
+    init_runtime_repo(
+        caller.path(),
+        "import httpx\ndef submit():\n    return httpx.post(\"http://svc-a/jobs\")\n",
+    );
+
+    let store_dir = tempfile::tempdir().unwrap();
+    index(opts(server.path(), store_dir.path(), "svc-a")).unwrap();
+    index(opts(caller.path(), store_dir.path(), "caller")).unwrap();
+
+    let server_path: PathBuf = server.keep();
+    let caller_path: PathBuf = caller.keep();
+    fs::remove_dir_all(&server_path).unwrap();
+    fs::remove_dir_all(&caller_path).unwrap();
+
+    let arch = Architecture::open(store_dir.path()).unwrap();
+    let runtime = arch
+        .runtime(&["svc-a".into(), "caller".into(), "image-sd".into()])
+        .unwrap();
+    assert_eq!(runtime.source_files_opened, 0);
+    assert_eq!(runtime.primary_source, "bindb");
+    assert_eq!(runtime.missing_required_repos, vec!["image-sd".to_string()]);
+    assert!(
+        runtime
+            .freshness
+            .iter()
+            .any(|f| f.repo == "svc-a" && f.status == "freshness_unknown"),
+        "{runtime:?}"
+    );
+    assert!(
+        runtime
+            .edges
+            .iter()
+            .any(|e| e.from_repo == "caller" && e.path_template == "/jobs"),
+        "{runtime:?}"
+    );
+    assert!(
+        !runtime.edges.is_empty(),
+        "missing checkout must not be reported as no runtime dependency"
+    );
+
+    let plan = arch.plan("change caller /jobs submit").unwrap();
+    assert_eq!(plan.source_files_opened, 0);
+    assert!(
+        plan.runtime_evidence
+            .peer_repos
+            .iter()
+            .any(|r| r == "caller" || r == "svc-a"),
+        "{plan:?}"
+    );
+    assert!(
+        plan.inspect_before_change
+            .iter()
+            .any(|p| p.contains("app.py")),
+        "{plan:?}"
+    );
+
+    let impact = arch.impact("caller:app.py").unwrap();
+    assert_eq!(impact.source_files_opened, 0);
+    assert!(
+        impact
+            .runtime_evidence
+            .edges
+            .iter()
+            .any(|e| e.from_repo == "caller"),
+        "{impact:?}"
+    );
+
+    let fed = arch.federation().unwrap();
+    assert_eq!(fed.source_files_opened, 0);
+    assert!(
+        fed.dependency_graph.is_empty(),
+        "runtime HTTP edges must not appear in crate federation: {fed:?}"
+    );
+    arch.close().unwrap();
+}

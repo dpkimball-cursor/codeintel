@@ -276,6 +276,12 @@ enum ArchOp {
         to: String,
     },
     Federation,
+    /// Cross-service runtime graph from bindb (HTTP, config, storage). Not crate federation.
+    Runtime {
+        /// Required repository names. Repeat for each corpus repo that must be present.
+        #[arg(long = "required")]
+        required: Vec<String>,
+    },
     Plan {
         #[arg(long)]
         request: String,
@@ -487,6 +493,7 @@ fn run() -> codeintel::Result<()> {
                 ArchOp::Layering => serde_json::to_value(arch.layering()?)?,
                 ArchOp::Drift { from, to } => serde_json::to_value(arch.drift(&from, &to)?)?,
                 ArchOp::Federation => serde_json::to_value(arch.federation()?)?,
+                ArchOp::Runtime { required } => serde_json::to_value(arch.runtime(&required)?)?,
                 ArchOp::Plan { request, since_sha } => {
                     let report = match since_sha.as_deref() {
                         Some(sha) => arch.plan_since(&request, sha)?,
