@@ -237,18 +237,18 @@ fn collect_disconnected_stubs_walk(
             } else {
                 format!("{module}.{name}")
             };
-            let body = node
-                .child_by_field_name("body")
-                .map(|b| node_text(b, src))
-                .unwrap_or_default();
             let has_http = clients.iter().any(|c| c.caller == qualname);
-            if !has_http && placeholder_or_failure_branch(&body) {
-                out.push(DisconnectedStubIr {
-                    function: qualname,
-                    reason: "placeholder_or_failure_branch".into(),
-                    line: node.start_position().row as u32 + 1,
-                    in_test: in_test_file,
-                });
+            if !has_http {
+                if let Some(body) = node.child_by_field_name("body") {
+                    if unimplemented_with_no_productive_path(body, src) {
+                        out.push(DisconnectedStubIr {
+                            function: qualname,
+                            reason: "unimplemented_operation".into(),
+                            line: node.start_position().row as u32 + 1,
+                            in_test: in_test_file,
+                        });
+                    }
+                }
             }
             return;
         }
@@ -259,14 +259,95 @@ fn collect_disconnected_stubs_walk(
     }
 }
 
-fn placeholder_or_failure_branch(body: &str) -> bool {
-    let lower = body.to_ascii_lowercase();
-    lower.contains("notimplemented")
-        || lower.contains("not_implemented")
-        || lower.contains("raise ")
-        || body.contains("return None")
-        || lower.contains("fail_job")
-        || lower.contains("provider_disabled")
+fn unimplemented_with_no_productive_path(body: Node, src: &[u8]) -> bool {
+    let mut evidence = UnimplementedEvidence::default();
+    let mut first = true;
+    let mut cursor = body.walk();
+    for child in body.children(&mut cursor) {
+        if child.kind() == "comment" {
+            continue;
+        }
+        if first && is_docstring_statement(child, src) {
+            first = false;
+            continue;
+        }
+        first = false;
+        collect_unimplemented_evidence(child, src, false, &mut evidence);
+    }
+    evidence.unimplemented && !evidence.productive
+}
+
+#[derive(Default)]
+struct UnimplementedEvidence {
+    unimplemented: bool,
+    productive: bool,
+}
+
+fn is_docstring_statement(node: Node, src: &[u8]) -> bool {
+    if node.kind() != "expression_statement" {
+        return false;
+    }
+    let mut cursor = node.walk();
+    let children: Vec<Node> = node.children(&mut cursor).collect();
+    children.len() == 1 && children[0].kind() == "string" && !node_text(children[0], src).is_empty()
+}
+
+fn collect_unimplemented_evidence(
+    node: Node,
+    src: &[u8],
+    in_except: bool,
+    evidence: &mut UnimplementedEvidence,
+) {
+    match node.kind() {
+        "comment" => return,
+        "except_clause" => {
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                collect_unimplemented_evidence(child, src, true, evidence);
+            }
+            return;
+        }
+        "string" => {
+            let value = string_literal_value(node, src).to_ascii_lowercase();
+            if value.contains("not_implemented")
+                || value.contains("unimplemented")
+                || value.contains("stub_not_implemented")
+            {
+                evidence.unimplemented = true;
+            }
+        }
+        "raise_statement" | "raise" => {
+            let text = node_text(node, src);
+            if !in_except && text.contains("NotImplementedError") {
+                evidence.unimplemented = true;
+            } else if !text.contains("NotImplementedError") {
+                evidence.productive = true;
+            }
+        }
+        "call" => {
+            if let Some(func) = node.child_by_field_name("function") {
+                let callee = node_text(func, src);
+                let leaf = callee.rsplit('.').next().unwrap_or(&callee);
+                if !matches!(leaf, "fail_job" | "fail" | "abort") {
+                    evidence.productive = true;
+                }
+            }
+        }
+        "return_statement" => {
+            let text = node_text(node, src);
+            if text.contains("fail_job") || text.trim() == "return" || text.contains("return None")
+            {
+                // failure/placeholder return is not a productive path by itself
+            } else if text.trim() != "return" {
+                evidence.productive = true;
+            }
+        }
+        _ => {}
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_unimplemented_evidence(child, src, in_except, evidence);
+    }
 }
 
 fn getenv_read(call: Node, src: &[u8], in_test: bool) -> Option<ConfigReadIr> {

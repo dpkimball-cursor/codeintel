@@ -213,7 +213,7 @@ fn runtime_api_keeps_stubs_contexts_and_scoped_evidence() {
     );
     fs::write(
         caller_a.path().join("app.py"),
-        "import httpx\ndef submit():\n    return httpx.post(\"http://svc-a/jobs\")\ndef stub_fetch():\n    return httpx.get(\"https://api.example/jobs\")\ndef stubborn():\n    return 3\ndef run_placeholder_operation():\n    return None\n",
+        "import httpx\ndef submit():\n    return httpx.post(\"http://svc-a/jobs\")\ndef stub_fetch():\n    return httpx.get(\"https://api.example/jobs\")\ndef stubborn():\n    return 3\ndef run_placeholder_operation():\n    error = \"stub_not_implemented\"\n    return fail_job(error)\ndef execute_render_mix():\n    try:\n        return render()\n    except Exception:\n        return fail_job(\"render_failed\")\n",
     )
     .unwrap();
     git(caller_a.path(), &["init", "-b", "master"]);
@@ -285,6 +285,7 @@ fn runtime_api_keeps_stubs_contexts_and_scoped_evidence() {
             !s.function.ends_with("stub_fetch")
                 && !s.function.ends_with("stubborn")
                 && !s.function.ends_with("submit")
+                && !s.function.ends_with("execute_render_mix")
         }),
         "{runtime:?}"
     );

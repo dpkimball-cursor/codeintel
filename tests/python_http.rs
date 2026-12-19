@@ -429,3 +429,44 @@ fn persist_omits_unsupported_literal_from_ids_and_payloads() {
     }
     db.close().unwrap();
 }
+
+#[test]
+fn narrated_poem_sources_mark_only_unimplemented_stub() {
+    let routes = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../foreman/backend/app/api/routes/narrated_poems.py");
+    let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../foreman/backend/app/workers/narrated_poems_worker.py");
+    assert!(routes.is_file(), "missing {}", routes.display());
+    assert!(worker.is_file(), "missing {}", worker.display());
+    let route_ir = PythonParser {
+        module_path: "app.api.routes.narrated_poems".into(),
+        crate_name: "foreman".into(),
+    }
+    .parse(
+        "backend/app/api/routes/narrated_poems.py",
+        &fs::read_to_string(&routes).unwrap(),
+    );
+    let worker_ir = PythonParser {
+        module_path: "app.workers.narrated_poems_worker".into(),
+        crate_name: "foreman".into(),
+    }
+    .parse(
+        "backend/app/workers/narrated_poems_worker.py",
+        &fs::read_to_string(&worker).unwrap(),
+    );
+    assert!(
+        route_ir.disconnected_stubs.is_empty(),
+        "{:?}",
+        route_ir.disconnected_stubs
+    );
+    let names: Vec<_> = worker_ir
+        .disconnected_stubs
+        .iter()
+        .map(|s| s.function.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["app.workers.narrated_poems_worker._run_stub_operation"],
+        "{names:?}"
+    );
+}
