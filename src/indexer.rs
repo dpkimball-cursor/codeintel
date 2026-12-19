@@ -220,7 +220,7 @@ pub fn index_into(store: &BinderStore, requested: &Path, name: &str) -> Result<I
     put_json(
         &mut schema_tx,
         crate::ids::runtime_schema_id(name),
-        &serde_json::json!({"schema": "runtime-v4", "sha": head.sha}),
+        &serde_json::json!({"schema": "runtime-v5", "sha": head.sha}),
         Some(provenance.clone()),
     )?;
     store.commit_buffered(schema_tx, ACTOR, format!("runtime schema {name}"))?;
@@ -1108,7 +1108,7 @@ fn runtime_schema_state(store: &BinderStore, name: &str) -> Result<RuntimeSchema
     let Ok(marker) = decode::<serde_json::Value>(&v) else {
         return Ok(RuntimeSchema::Outdated);
     };
-    if marker.get("schema").and_then(|s| s.as_str()) != Some("runtime-v4") {
+    if marker.get("schema").and_then(|s| s.as_str()) != Some("runtime-v5") {
         return Ok(RuntimeSchema::Outdated);
     }
     let Some(sha) = marker.get("sha").and_then(|s| s.as_str()) else {

@@ -192,6 +192,9 @@ pub struct WorkloadRecord {
     pub ports: Vec<String>,
     /// Image repository or chart leaf from indexed evidence. Not a corpus mapping.
     pub repo_alias: String,
+    /// Process module from the container command, when declared (`pkg.mod:app`).
+    #[serde(default)]
+    pub module: String,
     #[serde(default)]
     pub container: String,
     pub context: String,

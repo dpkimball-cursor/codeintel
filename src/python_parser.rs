@@ -134,6 +134,11 @@ fn collect_python_runtime(
             if let Some(read) = getenv_read(node, src, in_test_file) {
                 out.config_reads.push(read);
             }
+            if let Some(fact) = as_uri_fact(node, src, current_fn, in_test_file) {
+                out.storage_facts.push(fact);
+            }
+            out.name_binds
+                .extend(constructor_param_binds(node, src, current_fn, in_test_file));
         }
         "assignment" => {
             if let Some(read) = settings_assignment(node, src, in_test_file) {
@@ -153,6 +158,9 @@ fn collect_python_runtime(
                 .extend(location_helpers_from_fn(node, src, in_test_file));
             if let Some(name) = field_text(node, "name", src) {
                 if let Some(body) = node.child_by_field_name("body") {
+                    if let Some(fact) = media_forward_fact(body, src, &name, in_test_file) {
+                        out.storage_facts.push(fact);
+                    }
                     collect_python_runtime(body, src, in_test_file, &name, out);
                 }
                 return;
@@ -479,6 +487,15 @@ fn location_key_from_expr(node: Node, src: &[u8]) -> Option<String> {
         "parenthesized_expression" => node
             .named_child(0)
             .and_then(|n| location_key_from_expr(n, src)),
+        "boolean_operator" | "conditional_expression" => {
+            let mut c = node.walk();
+            for child in node.named_children(&mut c) {
+                if let Some(key) = location_key_from_expr(child, src) {
+                    return Some(key);
+                }
+            }
+            None
+        }
         _ => None,
     }
 }
@@ -524,9 +541,14 @@ fn callee_leaf(node: Node, src: &[u8]) -> Option<String> {
                 None
             }
         }
-        "call" => node
-            .child_by_field_name("function")
-            .and_then(|f| callee_leaf(f, src)),
+        "call" => {
+            if let Some(recv) = string_method_receiver(node, src) {
+                Some(recv)
+            } else {
+                node.child_by_field_name("function")
+                    .and_then(|f| callee_leaf(f, src))
+            }
+        }
         "await" => node.named_child(0).and_then(|n| callee_leaf(n, src)),
         "parenthesized_expression" => node.named_child(0).and_then(|n| callee_leaf(n, src)),
         _ => None,
@@ -581,6 +603,223 @@ fn collect_return_paths(
     let mut c = node.walk();
     for child in node.children(&mut c) {
         collect_return_paths(child, src, function, in_test, out);
+    }
+}
+
+fn string_method_receiver(call: Node, src: &[u8]) -> Option<String> {
+    let func = call.child_by_field_name("function")?;
+    if func.kind() != "attribute" {
+        return None;
+    }
+    let method = func
+        .child_by_field_name("attribute")
+        .map(|n| node_text(n, src))?;
+    if !matches!(
+        method.as_str(),
+        "rstrip" | "lstrip" | "strip" | "lower" | "upper"
+    ) {
+        return None;
+    }
+    let object = func.child_by_field_name("object")?;
+    match object.kind() {
+        "identifier" => {
+            let name = node_text(object, src);
+            if is_valid_identifier(&name) {
+                Some(name)
+            } else {
+                None
+            }
+        }
+        "attribute" => {
+            let text = node_text(object, src);
+            if is_safe_attr_path(&text) {
+                Some(text.rsplit('.').next().unwrap_or(&text).to_string())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn subscript_key(node: Node, src: &[u8]) -> Option<String> {
+    let slice = node.child_by_field_name("subscript")?;
+    if slice.kind() != "string" {
+        return None;
+    }
+    let key = string_literal_value(slice, src);
+    if is_valid_identifier(&key) {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+fn as_uri_fact(call: Node, src: &[u8], current_fn: &str, in_test: bool) -> Option<StorageFactIr> {
+    if current_fn.is_empty() {
+        return None;
+    }
+    let func = call.child_by_field_name("function")?;
+    if func.kind() != "attribute" {
+        return None;
+    }
+    let method = func
+        .child_by_field_name("attribute")
+        .map(|n| node_text(n, src))?;
+    if method != "as_uri" {
+        return None;
+    }
+    Some(StorageFactIr {
+        kind: "file_url".into(),
+        name: current_fn.to_string(),
+        structural_value: "file://".into(),
+        role: "producer".into(),
+        line: call.start_position().row as u32 + 1,
+        in_test,
+    })
+}
+
+fn constructor_param_binds(
+    call: Node,
+    src: &[u8],
+    current_fn: &str,
+    in_test: bool,
+) -> Vec<NameBindIr> {
+    if current_fn.is_empty() {
+        return Vec::new();
+    }
+    let Some(func) = call.child_by_field_name("function") else {
+        return Vec::new();
+    };
+    let class = match func.kind() {
+        "identifier" => node_text(func, src),
+        "attribute" => {
+            let text = node_text(func, src);
+            text.rsplit('.').next().unwrap_or("").to_string()
+        }
+        _ => return Vec::new(),
+    };
+    if class.is_empty() || !class.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        return Vec::new();
+    }
+    let Some(args) = call.child_by_field_name("arguments") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut c = args.walk();
+    for child in args.named_children(&mut c) {
+        if child.kind() != "keyword_argument" {
+            continue;
+        }
+        let Some(key_node) = child.child_by_field_name("name") else {
+            continue;
+        };
+        let key = node_text(key_node, src);
+        if key != "base_url" && !key.ends_with("_url") {
+            continue;
+        }
+        let Some(value) = child.child_by_field_name("value") else {
+            continue;
+        };
+        let Some(callee) = location_key_from_expr(value, src).or_else(|| callee_leaf(value, src))
+        else {
+            continue;
+        };
+        out.push(NameBindIr {
+            function: class.clone(),
+            name: key,
+            callee,
+            line: call.start_position().row as u32 + 1,
+            in_test,
+        });
+    }
+    out
+}
+
+fn media_forward_fact(
+    body: Node,
+    src: &[u8],
+    function: &str,
+    in_test: bool,
+) -> Option<StorageFactIr> {
+    let returns_media = body_has_media_url(body, src);
+    let forwards_json = body_has_get_json(body, src);
+    if !returns_media && !forwards_json {
+        return None;
+    }
+    Some(StorageFactIr {
+        kind: "file_url".into(),
+        name: function.to_string(),
+        structural_value: "media_url".into(),
+        role: "forwarder".into(),
+        line: body.start_position().row as u32 + 1,
+        in_test,
+    })
+}
+
+fn body_has_media_url(node: Node, src: &[u8]) -> bool {
+    if node.kind() == "keyword_argument" {
+        if let Some(name) = node.child_by_field_name("name") {
+            if node_text(name, src) == "media_url" {
+                return true;
+            }
+        }
+    }
+    if node.kind() == "attribute" {
+        let text = node_text(node, src);
+        if text == "media_url" || text.ends_with(".media_url") {
+            return true;
+        }
+    }
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        if body_has_media_url(child, src) {
+            return true;
+        }
+    }
+    false
+}
+
+fn body_has_get_json(node: Node, src: &[u8]) -> bool {
+    let mut has_get = false;
+    let mut has_json = false;
+    scan_get_json(node, src, &mut has_get, &mut has_json);
+    has_get && has_json
+}
+
+fn scan_get_json(node: Node, src: &[u8], has_get: &mut bool, has_json: &mut bool) {
+    if node.kind() == "call" {
+        if let Some(func) = node.child_by_field_name("function") {
+            let callee = node_text(func, src);
+            let leaf = callee.rsplit('.').next().unwrap_or(&callee);
+            if leaf == "get" && call_looks_http_get(node, src) {
+                *has_get = true;
+            }
+            if leaf == "json" {
+                *has_json = true;
+            }
+        }
+    }
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        scan_get_json(child, src, has_get, has_json);
+    }
+}
+
+fn call_looks_http_get(call: Node, src: &[u8]) -> bool {
+    let Some(args) = call.child_by_field_name("arguments") else {
+        return false;
+    };
+    let Some(first) = positional_args(args).into_iter().next() else {
+        return keyword_arg(args, src, "url").is_some();
+    };
+    match first.kind() {
+        "string" | "concatenated_string" => {
+            let value = string_literal_value(first, src);
+            value.contains("://") || value.starts_with('/') || value.contains('{')
+        }
+        "identifier" | "attribute" | "binary_operator" => true,
+        _ => false,
     }
 }
 
@@ -1201,6 +1440,8 @@ fn safe_interpolation(node: Node, src: &[u8]) -> String {
                 "unknown".into()
             }
         }
+        "call" => string_method_receiver(inner, src).unwrap_or_else(|| "unknown".into()),
+        "subscript" => subscript_key(inner, src).unwrap_or_else(|| "unknown".into()),
         _ => "unknown".into(),
     }
 }
@@ -1219,7 +1460,7 @@ fn path_from_url_expr(expr: &str) -> String {
                 return rest.to_string();
             }
             if rest.is_empty() {
-                return "/".into();
+                return "unknown".into();
             }
         }
     }

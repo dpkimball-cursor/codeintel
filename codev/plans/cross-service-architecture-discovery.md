@@ -24,7 +24,7 @@ Implement in `codeintel` only. No bindb engine changes. No live cluster reads. N
 |-------|--------|----------|
 | S — Specify | PASS | `codev/reviews/cross-service-architecture-discovery-review.md` round 2 |
 | P — Plan | PASS | Review P round 1 |
-| I — Implement | I-5 in review | I-4 PASS; I-5 round 3 fixes submitted; I-6 blocked |
+| I — Implement | I-6 in review | I-5 PASS round 4; I-6 golden corpus submitted; D blocked |
 | D — Deploy | blocked | `make b` from `codeintel/` |
 | E — Evaluate | blocked | Against spec golden corpus |
 | R — Retro | blocked | |
@@ -200,5 +200,17 @@ SQL/gRPC confirmed edges, System map UI rewrite, live cluster, PR creation.
 |-------|--------|
 | Branch | `feature/cross-service-architecture-discovery` |
 | PR | pending |
-| Status | I-5 round 3 fixes submitted |
+| Status | I-6 submitted for review |
 | Deploy | not started |
+
+### I-6 evidence commands
+
+```bash
+cd codeintel
+cargo test --offline --test golden_corpus -- --nocapture --test-threads=1
+cargo test --offline
+cargo clippy --offline --all-targets -- -D warnings
+cargo fmt -- --check
+```
+
+`tests/golden_corpus.rs` checks out the four pinned SHAs into detached worktrees, indexes them, and asserts required results 1–11. Controlled Foreman overlays are separate stores. A missing pinned object fails coverage. Original-corpus Foreman `KEEPSAKE_*` links stay unverified.

@@ -27,6 +27,7 @@ pub fn extract_workloads(path: &str, text: &str) -> Vec<WorkloadRecord> {
                 image: String::new(),
                 ports: collect_ports(doc.text),
                 repo_alias: evidence_alias(&chart, ""),
+                module: String::new(),
                 container: String::new(),
                 context: "template".into(),
                 line: kind_line,
@@ -43,6 +44,7 @@ pub fn extract_workloads(path: &str, text: &str) -> Vec<WorkloadRecord> {
                     image: String::new(),
                     ports: Vec::new(),
                     repo_alias: evidence_alias(&chart, ""),
+                    module: String::new(),
                     container: String::new(),
                     context: "template".into(),
                     line: kind_line,
@@ -58,6 +60,7 @@ pub fn extract_workloads(path: &str, text: &str) -> Vec<WorkloadRecord> {
                     image: c.image.clone(),
                     ports: c.ports,
                     repo_alias: evidence_alias(&chart, &c.image),
+                    module: c.module.clone(),
                     container: c.name,
                     context: "template".into(),
                     line: line_base + c.line,
@@ -79,6 +82,7 @@ struct ContainerFact {
     name: String,
     image: String,
     ports: Vec<String>,
+    module: String,
     line: u32,
 }
 
@@ -170,6 +174,7 @@ fn parse_container(lines: &[&str], line: u32) -> ContainerFact {
     let mut name = String::new();
     let mut image = String::new();
     let mut ports = Vec::new();
+    let mut module = String::new();
     for raw in lines {
         let t = raw.trim().trim_start_matches('-').trim();
         if name.is_empty() {
@@ -179,6 +184,11 @@ fn parse_container(lines: &[&str], line: u32) -> ContainerFact {
         }
         if let Some(rest) = t.strip_prefix("image:") {
             image = normalize_image(rest.trim().trim_matches('"'));
+        }
+        if module.is_empty() {
+            if let Some(found) = command_module(t) {
+                module = found;
+            }
         }
         if let Some(rest) = t.strip_prefix("containerPort:") {
             let p = rest.trim().trim_matches('"');
@@ -194,8 +204,23 @@ fn parse_container(lines: &[&str], line: u32) -> ContainerFact {
         name,
         image,
         ports,
+        module,
         line,
     }
+}
+
+fn command_module(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("command:")?;
+    for token in
+        rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.' && c != ':')
+    {
+        if let Some((pkg, _)) = token.split_once(':') {
+            if pkg.contains('.') && pkg.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
+                return Some(pkg.split('.').next().unwrap_or(pkg).to_string());
+            }
+        }
+    }
+    None
 }
 
 fn normalize_image(img: &str) -> String {

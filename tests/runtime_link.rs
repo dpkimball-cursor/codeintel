@@ -865,3 +865,138 @@ fn only_media_response_file_url_creates_transfer_finding() {
         "{findings:?}"
     );
 }
+
+#[test]
+fn templated_helm_service_port_can_verify() {
+    let store = tempfile::tempdir().unwrap();
+    let server = tempfile::tempdir().unwrap();
+    let caller = tempfile::tempdir().unwrap();
+    let infra = tempfile::tempdir().unwrap();
+    fs::write(
+        server.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/v1/video/jobs\")\ndef submit():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("config.py"),
+        "import os\nSD_URL: str = os.getenv(\"SD_URL\", \"\")\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("client.py"),
+        "import httpx\ndef submit():\n    return httpx.post(f\"{SD_URL}/v1/video/jobs\")\n",
+    )
+    .unwrap();
+    write_caller_chart(
+        infra.path(),
+        "foreman",
+        "SD_URL",
+        "sdUrl",
+        &[("dev", "http://image-sd-service.dev.svc.cluster.local:8000")],
+    );
+    fs::create_dir_all(infra.path().join("charts/image-sd/templates")).unwrap();
+    fs::write(
+        infra.path().join("charts/image-sd/templates/service.yaml"),
+        "kind: Service\nmetadata:\n  name: {{ include \"image-sd.fullname\" . }}-service\nspec:\n  ports:\n    - port: {{ .Values.service.port }}\n      targetPort: http\n",
+    )
+    .unwrap();
+    fs::write(
+        infra.path().join("charts/image-sd/templates/deployment.yaml"),
+        "kind: Deployment\nmetadata:\n  name: image-sd\nspec:\n  template:\n    spec:\n      containers:\n        - name: image-sd\n          image: image-sd:dev\n          command: [\"uvicorn\", \"image_sd.app:app\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        infra.path().join("charts/image-sd/values.yaml"),
+        "service:\n  port: 8000\n",
+    )
+    .unwrap();
+    init_commit(server.path());
+    init_commit(caller.path());
+    init_commit(infra.path());
+    index_repo(store.path(), server.path(), "image-sd");
+    index_repo(store.path(), caller.path(), "foreman");
+    index_repo(store.path(), infra.path(), "dpk-infra");
+    let edges = load_edges(store.path());
+    assert!(
+        edges.iter().any(|e| {
+            e.from_repo == "foreman"
+                && e.to_repo == "image-sd"
+                && e.confidence == "verified_static"
+                && e.context == "dev"
+        }),
+        "{edges:?}"
+    );
+}
+
+#[test]
+fn branched_path_helper_emits_each_route() {
+    let store = tempfile::tempdir().unwrap();
+    let server = tempfile::tempdir().unwrap();
+    let gateway = tempfile::tempdir().unwrap();
+    fs::write(
+        server.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/v1/video/jobs\")\ndef submit_video():\n    pass\n@app.post(\"/v1/image/generate-panel\")\ndef submit_image():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        gateway.path().join("router.py"),
+        "def submit_path(media_type):\n    if media_type == \"video\":\n        return \"/v1/video/jobs\"\n    if media_type == \"image\":\n        return \"/v1/image/generate-panel\"\n    raise ValueError(\"x\")\n",
+    )
+    .unwrap();
+    fs::write(
+        gateway.path().join("app.py"),
+        "import httpx\nfrom router import submit_path\nasync def submit_job():\n    backend = \"http://image-sd\"\n    submit = submit_path(\"video\")\n    async with httpx.AsyncClient() as client:\n        return await client.post(f\"{backend}{submit}\")\n",
+    )
+    .unwrap();
+    init_commit(server.path());
+    init_commit(gateway.path());
+    index_repo(store.path(), server.path(), "image-sd");
+    index_repo(store.path(), gateway.path(), "keepsake-media");
+    let edges = load_edges(store.path());
+    assert!(
+        edges.iter().any(|e| e.path_template == "/v1/video/jobs"),
+        "{edges:?}"
+    );
+    assert!(
+        edges
+            .iter()
+            .any(|e| e.path_template == "/v1/image/generate-panel"),
+        "{edges:?}"
+    );
+}
+
+#[test]
+fn as_uri_forwarded_by_poll_handler_is_incompatible() {
+    let store = tempfile::tempdir().unwrap();
+    let producer = tempfile::tempdir().unwrap();
+    let consumer = tempfile::tempdir().unwrap();
+    fs::write(
+        producer.path().join("pipeline.py"),
+        "def generate(clip_path):\n    return {\"media_url\": clip_path.as_uri()}\n",
+    )
+    .unwrap();
+    fs::write(
+        producer.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get(\"/jobs/{job_id}\")\ndef poll():\n    return {\"media_url\": state.media_url}\n",
+    )
+    .unwrap();
+    fs::write(
+        consumer.path().join("client.py"),
+        "import httpx\ndef poll(job_id):\n    return httpx.get(f\"http://image-sd/jobs/{job_id}\")\n",
+    )
+    .unwrap();
+    init_commit(producer.path());
+    init_commit(consumer.path());
+    index_repo(store.path(), producer.path(), "image-sd");
+    index_repo(store.path(), consumer.path(), "foreman");
+    let findings = load_findings(store.path());
+    assert!(
+        findings.iter().any(|f| {
+            f.producer_repo == "image-sd"
+                && f.consumer_repo == "foreman"
+                && f.producer_path == "pipeline.py"
+                && f.kind == "incompatible_cross_container"
+        }),
+        "{findings:?}"
+    );
+}

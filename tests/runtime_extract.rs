@@ -614,3 +614,25 @@ fn persist_omits_nested_secret_and_slash_note_markers() {
     assert!(!dumped.contains("sensitive/marker"), "{dumped}");
     assert!(!dumped.contains("arbitrary_marker/extra"), "{dumped}");
 }
+
+#[test]
+fn templated_service_port_and_command_module_are_extracted() {
+    let svc = extract_workloads(
+        "charts/keepsake-sd-api/templates/service.yaml",
+        "kind: Service\nmetadata:\n  name: {{ include \"keepsake-sd-api.fullname\" . }}-service\nspec:\n  ports:\n    - port: {{ .Values.service.port }}\n      targetPort: http\n",
+    );
+    assert!(
+        svc.iter()
+            .any(|w| w.kind == "Service"
+                && w.ports.iter().any(|p| p.contains(".Values.service.port"))),
+        "{svc:?}"
+    );
+    let dep = extract_workloads(
+        "charts/keepsake-sd-api/templates/deployment.yaml",
+        "kind: Deployment\nmetadata:\n  name: sd\nspec:\n  template:\n    spec:\n      containers:\n        - name: api\n          image: \"{{ .Values.image.repository }}:{{ .Values.image.tag }}\"\n          command: [\"uvicorn\", \"keepsake_image_sd.server.app:app\", \"--port\", \"8000\"]\n",
+    );
+    assert!(
+        dep.iter().any(|w| w.module == "keepsake_image_sd"),
+        "{dep:?}"
+    );
+}

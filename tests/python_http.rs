@@ -470,3 +470,99 @@ fn narrated_poem_sources_mark_only_unimplemented_stub() {
         "{names:?}"
     );
 }
+
+#[test]
+fn production_url_helpers_constructors_and_as_uri_are_structural() {
+    let router = parse(
+        "router.py",
+        "from keepsake_media import config\ndef backend_url(media_type):\n    if media_type in (\"video\", \"image\"):\n        return config.KEEPSAKE_SD_URL or None\n    return None\n",
+    );
+    assert!(
+        router
+            .location_helpers
+            .iter()
+            .any(|h| h.function == "backend_url" && h.key == "KEEPSAKE_SD_URL"),
+        "{:?}",
+        router.location_helpers
+    );
+
+    let storyboard = parse(
+        "storyboard.py",
+        "import httpx\ndef _call_inference():\n    url = settings.STORYBOARD_INFERENCE_URL\n    return httpx.post(f\"{url.rstrip('/')}/v1/image/generate-panel\")\n",
+    );
+    assert!(
+        storyboard
+            .http_clients
+            .iter()
+            .any(|c| c.url_expr.contains("{url}") && c.path_template == "/v1/image/generate-panel"),
+        "{:?}",
+        storyboard.http_clients
+    );
+    assert!(
+        storyboard
+            .name_binds
+            .iter()
+            .any(|b| b.name == "url" && b.callee == "STORYBOARD_INFERENCE_URL"),
+        "{:?}",
+        storyboard.name_binds
+    );
+
+    let client = parse(
+        "client.py",
+        "class KeepsakeSDClient:\n    def __init__(self, base_url: str) -> None:\n        self._base = base_url.rstrip(\"/\")\n    def animate_frame(self):\n        return httpx.post(f\"{self._base}/v1/video/jobs\")\n",
+    );
+    assert!(
+        client
+            .name_binds
+            .iter()
+            .any(|b| b.function == "__init__" && b.name == "self._base" && b.callee == "base_url"),
+        "{:?}",
+        client.name_binds
+    );
+    assert!(
+        client
+            .http_clients
+            .iter()
+            .any(|c| c.url_expr.contains("self._base") && c.path_template == "/v1/video/jobs"),
+        "{:?}",
+        client.http_clients
+    );
+
+    let provider = parse(
+        "provider.py",
+        "def get_animation_provider():\n    return KeepsakeSDClient(base_url=settings.KEEPSAKE_SD_URL)\n",
+    );
+    assert!(
+        provider.name_binds.iter().any(|b| {
+            b.function == "KeepsakeSDClient"
+                && b.name == "base_url"
+                && b.callee == "KEEPSAKE_SD_URL"
+        }),
+        "{:?}",
+        provider.name_binds
+    );
+
+    let writer = parse(
+        "wan2_pipeline.py",
+        "def generate_wan2_video(clip_path):\n    return {\"media_url\": clip_path.as_uri()}\n",
+    );
+    assert!(
+        writer.storage_facts.iter().any(|s| {
+            s.kind == "file_url" && s.role == "producer" && s.structural_value == "file://"
+        }),
+        "{:?}",
+        writer.storage_facts
+    );
+
+    let poll = parse(
+        "app.py",
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get(\"/v1/video/jobs/{job_id}\")\nasync def get_video_job(job_id: str):\n    return VideoJobStatusResponse(media_url=state.media_url)\n",
+    );
+    assert!(
+        poll.storage_facts
+            .iter()
+            .any(|s| s.role == "forwarder" && s.name == "get_video_job"),
+        "{:?}",
+        poll.storage_facts
+    );
+}

@@ -197,10 +197,7 @@ fn overlay_contexts(
 struct ResolvedCall {
     paths: Vec<String>,
     location_key: String,
-    helper_function: String,
-    helper_path: String,
-    helper_line: u32,
-    helper_sha: String,
+    path_helpers: Vec<(String, String, String, u32, String)>,
     ambiguous: bool,
 }
 
@@ -213,7 +210,15 @@ fn resolve_call(
     bindings: &[(String, ConfigBindingRecord)],
 ) -> ResolvedCall {
     let caller = short_name(&client.caller);
-    let idents = url_idents(&client.url_expr);
+    let class = class_of(&client.caller);
+    let names = expand_names(
+        repo,
+        &caller,
+        class.as_deref(),
+        &client.file_path,
+        client,
+        binds,
+    );
     let mut location_keys = Vec::new();
     let mut helper_hits: Vec<&PathHelperRecord> = Vec::new();
 
@@ -221,23 +226,18 @@ fn resolve_call(
         // Direct path on the call. Still resolve a location key from identifiers.
     }
 
-    for ident in &idents {
-        let callees = callees_for(repo, &caller, ident, binds);
-        let mut names = vec![ident.clone()];
-        names.extend(callees);
-        for name in &names {
-            if looks_location_key(name) && repo_has_key(repo, name, bindings) {
-                location_keys.push(name.clone());
+    for name in &names {
+        if looks_location_key(name) && repo_has_key(repo, name, bindings) {
+            location_keys.push(name.clone());
+        }
+        for (r, h) in loc_helpers {
+            if r == repo && !h.in_test && h.function == *name {
+                location_keys.push(h.key.clone());
             }
-            for (r, h) in loc_helpers {
-                if r == repo && !h.in_test && h.function == *name {
-                    location_keys.push(h.key.clone());
-                }
-            }
-            for (r, h) in helpers {
-                if r == repo && !h.in_test && helper_matches(&h.function, name) {
-                    helper_hits.push(h);
-                }
+        }
+        for (r, h) in helpers {
+            if r == repo && !h.in_test && helper_matches(&h.function, name) {
+                helper_hits.push(h);
             }
         }
     }
@@ -250,17 +250,28 @@ fn resolve_call(
     let mut paths = Vec::new();
     if client.path_template.starts_with('/') {
         paths.push(client.path_template.clone());
-    } else if helper_hits.len() == 1 {
-        paths.push(helper_hits[0].path_template.clone());
+    } else if !helper_hits.is_empty() {
+        for helper in &helper_hits {
+            if !paths.iter().any(|p| p == &helper.path_template) {
+                paths.push(helper.path_template.clone());
+            }
+        }
     } else {
         paths.push(client.path_template.clone());
     }
 
-    let helper = if helper_hits.len() == 1 {
-        Some(helper_hits[0])
-    } else {
-        None
-    };
+    let path_helpers = helper_hits
+        .iter()
+        .map(|h| {
+            (
+                h.path_template.clone(),
+                h.function.clone(),
+                h.file_path.clone(),
+                h.line,
+                h.sha.clone(),
+            )
+        })
+        .collect();
     ResolvedCall {
         paths,
         location_key: if location_keys.len() == 1 {
@@ -268,24 +279,67 @@ fn resolve_call(
         } else {
             String::new()
         },
-        helper_function: helper.map(|h| h.function.clone()).unwrap_or_default(),
-        helper_path: helper.map(|h| h.file_path.clone()).unwrap_or_default(),
-        helper_line: helper.map(|h| h.line).unwrap_or(0),
-        helper_sha: helper.map(|h| h.sha.clone()).unwrap_or_default(),
-        ambiguous: location_keys.len() > 1 || helper_hits.len() > 1,
+        path_helpers,
+        ambiguous: location_keys.len() > 1,
     }
+}
+
+fn expand_names(
+    repo: &str,
+    caller: &str,
+    class: Option<&str>,
+    client_file: &str,
+    client: &HttpClientRecord,
+    binds: &[(String, NameBindRecord)],
+) -> Vec<String> {
+    let mut names = url_idents(&client.url_expr);
+    let mut i = 0;
+    while i < names.len() && names.len() < 32 {
+        let ident = names[i].clone();
+        i += 1;
+        for callee in callees_for(repo, caller, class, client_file, &ident, binds) {
+            if !names.iter().any(|n| n == &callee) {
+                names.push(callee);
+            }
+        }
+    }
+    names
+}
+
+fn class_of(caller: &str) -> Option<String> {
+    let parts: Vec<&str> = caller.split('.').collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let class = parts[parts.len() - 2];
+    if class.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        Some(class.to_string())
+    } else {
+        None
+    }
+}
+
+fn bind_name_matches(bind_name: &str, ident: &str) -> bool {
+    bind_name == ident || bind_name.rsplit('.').next() == Some(ident)
 }
 
 fn callees_for(
     repo: &str,
     caller: &str,
+    class: Option<&str>,
+    client_file: &str,
     ident: &str,
     binds: &[(String, NameBindRecord)],
 ) -> Vec<String> {
     let mut out = Vec::new();
     for (r, b) in binds {
-        if r == repo && !b.in_test && b.name == ident && (caller.is_empty() || b.function == caller)
-        {
+        if r != repo || b.in_test || !bind_name_matches(&b.name, ident) {
+            continue;
+        }
+        let same_fn = caller.is_empty() || b.function == caller;
+        let init_same_file = b.function == "__init__" && b.file_path == client_file;
+        let ctor = class.is_some_and(|c| b.function == c);
+        if same_fn || init_same_file || ctor {
             out.push(b.callee.clone());
         }
     }
@@ -369,6 +423,7 @@ fn link_one(
         &location_value,
         path,
         client,
+        bindings,
         workloads,
         endpoints,
         repos,
@@ -382,6 +437,7 @@ fn link_one(
     } else {
         "unresolved"
     };
+    let helper = helper_for_path(resolved, path);
     RuntimeEdgeRecord {
         from_repo: repo.to_string(),
         to_repo: target.repo.clone().unwrap_or_default(),
@@ -401,10 +457,10 @@ fn link_one(
         config_path: bound.path,
         config_line: bound.line,
         config_sha: bound.sha,
-        helper_function: resolved.helper_function.clone(),
-        helper_path: resolved.helper_path.clone(),
-        helper_line: resolved.helper_line,
-        helper_sha: resolved.helper_sha.clone(),
+        helper_function: helper.0,
+        helper_path: helper.1,
+        helper_line: helper.2,
+        helper_sha: helper.3,
         target_repo: target.repo.unwrap_or_default(),
         target_path: target.path,
         target_line: target.line,
@@ -510,13 +566,37 @@ fn caller_charts(
 }
 
 fn workload_maps_to_repo(w: &WorkloadRecord, repo: &str, repos: &[String]) -> bool {
+    workload_maps_to_repo_with(w, repo, repos, &[])
+}
+
+fn workload_maps_to_repo_with(
+    w: &WorkloadRecord,
+    repo: &str,
+    repos: &[String],
+    endpoints: &[(String, HttpEndpointRecord)],
+) -> bool {
     if !repos.iter().any(|r| r == repo) {
         return false;
     }
     let leaf = chart_leaf(&w.chart);
-    leaf.eq_ignore_ascii_case(repo)
+    if leaf.eq_ignore_ascii_case(repo)
         || w.repo_alias.eq_ignore_ascii_case(repo)
         || image_leaf(&w.image).is_some_and(|i| i.eq_ignore_ascii_case(repo))
+    {
+        return true;
+    }
+    if w.module.is_empty() {
+        return false;
+    }
+    endpoints.iter().any(|(r, ep)| {
+        r == repo
+            && ep
+                .file_path
+                .replace('\\', "/")
+                .split('/')
+                .next()
+                .is_some_and(|pkg| pkg == w.module)
+    })
 }
 
 fn chart_leaf(chart: &str) -> String {
@@ -577,12 +657,23 @@ struct TargetHit {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn helper_for_path(resolved: &ResolvedCall, path: &str) -> (String, String, u32, String) {
+    resolved
+        .path_helpers
+        .iter()
+        .find(|(p, _, _, _, _)| p == path)
+        .map(|(_, function, file, line, sha)| (function.clone(), file.clone(), *line, sha.clone()))
+        .unwrap_or_else(|| (String::new(), String::new(), 0, String::new()))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resolve_target(
     from_repo: &str,
     context: &str,
     location_value: &str,
     path: &str,
     client: &HttpClientRecord,
+    bindings: &[(String, ConfigBindingRecord)],
     workloads: &[(String, WorkloadRecord)],
     endpoints: &[(String, HttpEndpointRecord)],
     repos: &[String],
@@ -600,7 +691,8 @@ fn resolve_target(
             }
             let want_port = port.clone().or_else(|| default_port(location_value));
             if let Some(ref p) = want_port {
-                if w.ports.iter().any(|have| have == p) {
+                let have_ports = resolved_service_ports(w, context, bindings);
+                if have_ports.iter().any(|have| have == p) {
                     port_ok = true;
                 } else {
                     continue;
@@ -610,7 +702,7 @@ fn resolve_target(
             }
             chart = w.chart.clone();
             image = w.image.clone();
-            matched_repo = app_repo_for_workload(w, repos, endpoints, from_repo);
+            matched_repo = app_repo_for_workload(w, repos, endpoints, from_repo, workloads);
             if matched_repo.is_some() {
                 break;
             }
@@ -666,6 +758,64 @@ fn resolve_target(
     }
 }
 
+fn resolved_service_ports(
+    w: &WorkloadRecord,
+    context: &str,
+    bindings: &[(String, ConfigBindingRecord)],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for port in &w.ports {
+        if port.chars().all(|c| c.is_ascii_digit()) {
+            if !out.iter().any(|p| p == port) {
+                out.push(port.clone());
+            }
+            continue;
+        }
+        if let Some(key) = helm_values_key(port) {
+            if let Some(value) = helm_overlay_value(&w.chart, &key, context, bindings) {
+                if value.chars().all(|c| c.is_ascii_digit()) && !out.iter().any(|p| p == &value) {
+                    out.push(value);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn helm_values_key(expr: &str) -> Option<String> {
+    let start = expr.find(".Values.")?;
+    let key: String = expr[start + 8..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_')
+        .collect();
+    if key.is_empty() {
+        None
+    } else {
+        Some(key)
+    }
+}
+
+fn helm_overlay_value(
+    chart: &str,
+    key: &str,
+    context: &str,
+    bindings: &[(String, ConfigBindingRecord)],
+) -> Option<String> {
+    let mut fallback = None;
+    for (_, b) in bindings {
+        if b.kind != "helm_value" || b.chart != chart || b.key != key {
+            continue;
+        }
+        if b.context == context {
+            return Some(b.structural_value.clone());
+        }
+        if b.context == "default" {
+            fallback = Some(b.structural_value.clone());
+        }
+    }
+    fallback
+}
+
 fn host_of(url: &str) -> Option<String> {
     let rest = url.split("://").nth(1)?;
     let hostport = rest.split('/').next().unwrap_or(rest);
@@ -691,13 +841,22 @@ fn app_repo_for_workload(
     repos: &[String],
     endpoints: &[(String, HttpEndpointRecord)],
     from_repo: &str,
+    workloads: &[(String, WorkloadRecord)],
 ) -> Option<String> {
     for repo in repos {
         if repo == from_repo {
             continue;
         }
         let has_endpoint = endpoints.iter().any(|(r, ep)| r == repo && !ep.in_test);
-        if has_endpoint && workload_maps_to_repo(w, repo, repos) {
+        if !has_endpoint {
+            continue;
+        }
+        if workload_maps_to_repo_with(w, repo, repos, endpoints) {
+            return Some(repo.clone());
+        }
+        if workloads.iter().any(|(_, other)| {
+            other.chart == w.chart && workload_maps_to_repo_with(other, repo, repos, endpoints)
+        }) {
             return Some(repo.clone());
         }
     }
@@ -789,17 +948,37 @@ fn storage_findings(
         let Some(endpoint) = endpoint else {
             continue;
         };
-        let assets: Vec<&(String, StorageContractRecord)> = storage
+        let handler = short_name(&endpoint.handler);
+        let mut assets: Vec<&(String, StorageContractRecord)> = storage
             .iter()
             .filter(|(r, s)| {
                 r == producer
                     && !s.in_test
                     && s.kind == "file_url"
-                    && s.role != "consumer"
+                    && s.role == "producer"
                     && s.file_path == endpoint.file_path
-                    && short_name(&endpoint.handler) == s.name
+                    && handler == s.name
             })
             .collect();
+        if assets.is_empty() {
+            let forwards = storage.iter().any(|(r, s)| {
+                r == producer
+                    && !s.in_test
+                    && s.role == "forwarder"
+                    && s.name == handler
+                    && s.file_path == endpoint.file_path
+            });
+            if forwards {
+                assets.extend(as_uri_producers(producer, storage));
+                if assets.is_empty() {
+                    for next in edges {
+                        if next.from_repo == *producer && !next.to_repo.is_empty() {
+                            assets.extend(as_uri_producers(&next.to_repo, storage));
+                        }
+                    }
+                }
+            }
+        }
         if assets.is_empty() {
             continue;
         }
@@ -810,16 +989,16 @@ fn storage_findings(
                 && c.line == edge.evidence_line
         });
         for asset in assets {
-            let (_, s) = asset;
+            let (asset_repo, s) = asset;
             for context in contexts {
                 if context != &edge.context && edge.context != "source" {
                     continue;
                 }
-                if shared_storage_covers(producer, consumer, context, s, storage) {
+                if shared_storage_covers(asset_repo, consumer, context, s, storage) {
                     continue;
                 }
                 out.push(StorageFindingRecord {
-                    producer_repo: producer.clone(),
+                    producer_repo: asset_repo.clone(),
                     consumer_repo: consumer.clone(),
                     kind: "incompatible_cross_container".into(),
                     detail: "producer file:// or local path is not visible to the consumer without a shared volume or S3 contract covering that asset".into(),
@@ -868,6 +1047,22 @@ fn storage_findings(
             && a.producer_line == b.producer_line
     });
     out
+}
+
+fn as_uri_producers<'a>(
+    repo: &str,
+    storage: &'a [(String, StorageContractRecord)],
+) -> Vec<&'a (String, StorageContractRecord)> {
+    storage
+        .iter()
+        .filter(|(r, s)| {
+            r == repo
+                && !s.in_test
+                && s.kind == "file_url"
+                && s.role == "producer"
+                && s.structural_value == "file://"
+        })
+        .collect()
 }
 
 fn shared_storage_covers(

@@ -13,7 +13,7 @@ Product owner: Darin
 |-------|--------|---------------|----------|
 | S — Specify | **PASS** | Independent reviewer PASS | Review round 2 |
 | P — Plan | **PASS** | Independent reviewer PASS | Review P round 1 |
-| I — Implement | **I-5 in review** | Reviewer PASS for I-5 | I-4 PASS round 2; I-5 round 3 REQUEST CHANGES addressed; I-6 blocked |
+| I — Implement | **I-6 in review** | Reviewer PASS for I-6 | I-5 PASS round 4; golden corpus + overlays submitted; D blocked |
 | D — Deploy | blocked | `make b` recorded | Not started |
 | E — Evaluate | blocked | Formal verdict vs spec | Not started |
 | R — Retro | blocked | Lessons, traceability, closure rules | Not started |
