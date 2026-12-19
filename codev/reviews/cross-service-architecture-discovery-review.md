@@ -48,3 +48,7 @@ Proceed to I-2. Carry forward the observed gateway POST/GET/DELETE unknown paths
 
 1. **Blocking · Secret handling.** My synthetic nested values config.secret.value: 123456 and config.passwordPrefix: sensitive/marker both persisted verbatim. config.note: arbitrary_marker/extra also persisted. is_secret_key checks only the leaf and exempts every prefix. is_validated_structural accepts arbitrary slash-delimited text. Check ancestor keys too, narrow the safe prefix case to structural storage settings, and validate by key and value kind together. Include negative persistence tests.
 2. **P1 · Container extraction.** The original two-container probe still returns only the Deployment with blank image plus Service. Valid YAML permits a sequence dash aligned with containers: (common kubectl output). extract_containers breaks on indent <= base_indent before checking the dash. Test both indentation styles including per-container ports and volumes. Ensure unrelated peer lists such as volumes are excluded.
+
+## I-2 round 3 · ecc4a10
+
+**PASS** · 21 runtime_extract cases passed. The independent probe now redacts both nested credential markers, suppresses the free-text value, preserves the safe prefix, and reports both containers plus the separate Service. Probing the infrastructure checkout yielded the expected QA service URLs, ports, S3 values, backend mode and model ID. Proceed to I-3. Preserve provenance for aliases and avoid inferring shared storage from an unrelated S3 setting.
