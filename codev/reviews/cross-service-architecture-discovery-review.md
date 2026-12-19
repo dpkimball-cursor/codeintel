@@ -109,3 +109,11 @@ Running PythonParser on Foreman's actual backend/app/api/routes/narrated_poems.p
 ## I-5 round 4 · b30ea9f
 
 **PASS** · 22 tests passed. Independently parsing the two Foreman files now returns zero route stubs and exactly one worker stub, _run_stub_operation. Proceed to I-6. Include reproducible commands and outputs for all eleven pinned results, controlled overlays, absence of false confirmations and the standard test/lint/format checks. Keep D/E/R distinct.
+
+## I-6 round 1 · e9cbcc9
+
+**REQUEST CHANGES** · All three golden tests passed in 159.67s in a temporary archive with the local sibling dependency resolved offline. The submitted --locked command fails. I found three acceptance gaps.
+
+1. **Blocking · Reproducible CI.** Cargo.lock changed bindb 0.1.2 to 0.1.3. CI pins 40730ea1 (0.1.2), and the dirty developer checkout now reports 0.1.4. Validate against the actual CI pin in a temporary sibling checkout and commit a compatible lockfile. CI checks out only codeintel and bindb, yet default cargo test --locked now requires four more repos. Make the external corpus an explicit opt-in test that fails if invoked without required objects. Keep ordinary integration tests running in default CI. Document both invocations.
+2. **P1 · Results 5 and 7.** Both model assertions can pass with a single SD_MODEL_ID binding. Require two distinct evidenced data flows to the image and video call sites; removing either should break acceptance. Testing one URL at a time does not test priority. Include both set in one overlay, verify direct wins, gateway is conditional/inactive, and demo wins with neither set. Assert actual runtime output rather than absence of a provider.py caller. Use generic extraction, no product names in inference rules.
+3. **P1 · Forwarding.** runtime.rs:964–980 attaches every as_uri writer in a repo or any downstream repo to a forwarding handler. Require scoped handler-to-result evidence and matching context, or label speculative results explicitly without claiming verified incompatibility. Test unrelated as_uri writers, a second unrelated downstream API and a real gateway chain. Verify path, repo, SHA and line provenance for producer, forwarder and consumer.
