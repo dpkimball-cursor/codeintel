@@ -1105,48 +1105,41 @@ pub fn query_runtime(store: &BinderStore, required: &[String]) -> Result<Runtime
         let resources = load_resources(store, repo)?;
         let bindings = load_bindings(store, repo)?;
         let storage = load_storage(store, repo)?;
-        for (_, workload) in load_workloads(store, repo)? {
-            contexts.insert(workload.context.clone());
-            let node_resources: Vec<ResourceRecord> = resources
-                .iter()
-                .filter(|(_, r)| {
-                    r.workload == workload.name
-                        && (r.context.is_empty()
-                            || workload.context.is_empty()
-                            || r.context == workload.context)
-                })
-                .map(|(_, r)| r.clone())
-                .collect();
-            let node_config: Vec<ConfigBindingRecord> = bindings
-                .iter()
-                .filter(|(_, b)| {
-                    b.chart == workload.chart
-                        || b.file_path == workload.file_path
-                        || (!workload.repo_alias.is_empty()
-                            && b.propagates_to == workload.repo_alias)
-                })
-                .map(|(_, b)| b.clone())
-                .collect();
-            let node_storage: Vec<StorageContractRecord> = storage
-                .iter()
-                .filter(|(_, s)| s.file_path == workload.file_path || s.context == workload.context)
-                .map(|(_, s)| s.clone())
-                .collect();
-            services.push(RuntimeServiceNode {
-                repo: repo.clone(),
-                workload: workload.name,
-                kind: workload.kind,
-                ports: workload.ports,
-                file_path: workload.file_path,
-                sha: workload.sha,
-                container: workload.container,
-                line: workload.line,
-                repo_alias: workload.repo_alias,
-                context: workload.context,
-                resources: node_resources,
-                config: node_config,
-                storage: node_storage,
-            });
+        let workloads = load_workloads(store, repo)?;
+        for (_, workload) in &workloads {
+            for context in service_contexts(workload, &bindings, &resources, &storage) {
+                contexts.insert(context.clone());
+                let node_resources: Vec<ResourceRecord> = resources
+                    .iter()
+                    .filter(|(_, r)| resource_joins(workload, r, &context))
+                    .map(|(_, r)| r.clone())
+                    .collect();
+                let node_config: Vec<ConfigBindingRecord> = bindings
+                    .iter()
+                    .filter(|(_, b)| config_joins(workload, b, &context))
+                    .map(|(_, b)| b.clone())
+                    .collect();
+                let node_storage: Vec<StorageContractRecord> = storage
+                    .iter()
+                    .filter(|(_, s)| storage_joins(workload, s, &context))
+                    .map(|(_, s)| s.clone())
+                    .collect();
+                services.push(RuntimeServiceNode {
+                    repo: repo.clone(),
+                    workload: workload.name.clone(),
+                    kind: workload.kind.clone(),
+                    ports: workload.ports.clone(),
+                    file_path: workload.file_path.clone(),
+                    sha: workload.sha.clone(),
+                    container: workload.container.clone(),
+                    line: workload.line,
+                    repo_alias: workload.repo_alias.clone(),
+                    context,
+                    resources: node_resources,
+                    config: node_config,
+                    storage: node_storage,
+                });
+            }
         }
         clients.extend(load_clients(store, repo)?);
         for (_, stub) in load_stubs(store, repo)? {
@@ -1198,16 +1191,27 @@ pub fn query_runtime(store: &BinderStore, required: &[String]) -> Result<Runtime
         })
         .collect();
     let mut unresolved_clients = Vec::new();
-    let context_list: Vec<String> = if contexts.is_empty() {
-        vec![String::new()]
-    } else {
-        contexts.iter().cloned().collect()
-    };
     for (repo, client) in clients {
         if client.in_test {
             continue;
         }
-        for context in &context_list {
+        let relevant = caller_contexts(store, &repo)?;
+        let mut client_contexts: BTreeSet<String> = edges
+            .iter()
+            .filter(|e| {
+                e.from_repo == repo
+                    && e.evidence_path == client.file_path
+                    && e.evidence_line == client.line
+                    && e.evidence_col == client.col
+                    && e.method == client.method
+                    && (relevant.contains(&e.context) || e.context == "source")
+            })
+            .map(|e| e.context.clone())
+            .collect();
+        if client_contexts.is_empty() {
+            client_contexts.insert("source".into());
+        }
+        for context in client_contexts {
             if !verified.contains(&(
                 repo.clone(),
                 client.file_path.clone(),
@@ -1223,7 +1227,7 @@ pub fn query_runtime(store: &BinderStore, required: &[String]) -> Result<Runtime
                     path_template: client.path_template.clone(),
                     line: client.line,
                     col: client.col,
-                    context: context.clone(),
+                    context,
                     sha: client.sha.clone(),
                 });
             }
@@ -1408,6 +1412,104 @@ pub fn runtime_evidence_for(store: &BinderStore, needle: &str) -> Result<Runtime
         storage: matched_storage,
         stubs: matched_stubs,
     })
+}
+
+fn caller_contexts(store: &BinderStore, repo: &str) -> Result<BTreeSet<String>> {
+    let mut set = BTreeSet::new();
+    set.insert("source".into());
+    for (_, b) in load_bindings(store, repo)? {
+        if !b.context.is_empty() && b.context != "template" {
+            set.insert(b.context);
+        }
+    }
+    for (_, w) in load_workloads(store, repo)? {
+        if !w.context.is_empty() && w.context != "template" {
+            set.insert(w.context);
+        }
+    }
+    Ok(set)
+}
+
+fn service_contexts(
+    workload: &WorkloadRecord,
+    bindings: &[(String, ConfigBindingRecord)],
+    resources: &[(String, ResourceRecord)],
+    storage: &[(String, StorageContractRecord)],
+) -> Vec<String> {
+    let mut set = BTreeSet::new();
+    for (_, b) in bindings {
+        if b.chart == workload.chart && !b.context.is_empty() && b.context != "template" {
+            set.insert(b.context.clone());
+        }
+    }
+    for (_, r) in resources {
+        if resource_owns(workload, r) && !r.context.is_empty() && r.context != "template" {
+            set.insert(r.context.clone());
+        }
+    }
+    for (_, s) in storage {
+        if storage_owns(workload, s) && !s.context.is_empty() && s.context != "template" {
+            set.insert(s.context.clone());
+        }
+    }
+    if set.is_empty() {
+        set.insert(if workload.context.is_empty() {
+            "template".into()
+        } else {
+            workload.context.clone()
+        });
+    }
+    set.into_iter().collect()
+}
+
+fn chart_of(path: &str) -> String {
+    crate::config_keys::helm_chart_dir(path).unwrap_or_default()
+}
+
+fn resource_owns(workload: &WorkloadRecord, resource: &ResourceRecord) -> bool {
+    let chart = chart_of(&resource.file_path);
+    (!chart.is_empty() && chart == workload.chart)
+        || resource.workload == workload.name
+        || resource.file_path == workload.file_path
+}
+
+fn storage_owns(workload: &WorkloadRecord, storage: &StorageContractRecord) -> bool {
+    let chart = chart_of(&storage.file_path);
+    let same_chart = !chart.is_empty() && chart == workload.chart;
+    let same_file = storage.file_path == workload.file_path;
+    if !(same_chart || same_file) {
+        return false;
+    }
+    if workload.container.is_empty() {
+        return true;
+    }
+    storage.name.ends_with(&format!("@{}", workload.container)) || !storage.name.contains('@')
+}
+
+fn overlay_compatible(fact_context: &str, node_context: &str) -> bool {
+    fact_context.is_empty()
+        || fact_context == "template"
+        || node_context == "template"
+        || fact_context == node_context
+}
+
+fn resource_joins(workload: &WorkloadRecord, resource: &ResourceRecord, context: &str) -> bool {
+    resource_owns(workload, resource) && overlay_compatible(&resource.context, context)
+}
+
+fn storage_joins(
+    workload: &WorkloadRecord,
+    storage: &StorageContractRecord,
+    context: &str,
+) -> bool {
+    storage_owns(workload, storage) && overlay_compatible(&storage.context, context)
+}
+
+fn config_joins(workload: &WorkloadRecord, binding: &ConfigBindingRecord, context: &str) -> bool {
+    let owns = binding.chart == workload.chart
+        || binding.file_path == workload.file_path
+        || (!workload.repo_alias.is_empty() && binding.propagates_to == workload.repo_alias);
+    owns && overlay_compatible(&binding.context, context)
 }
 
 fn parse_repo_path(needle: &str, repos: &[String]) -> Option<(String, String)> {

@@ -213,7 +213,7 @@ fn runtime_api_keeps_stubs_contexts_and_scoped_evidence() {
     );
     fs::write(
         caller_a.path().join("app.py"),
-        "import httpx\nENABLE_STUB_PROVIDERS = True\ndef submit():\n    return httpx.post(\"http://svc-a/jobs\")\ndef _run_stub_operation():\n    if ENABLE_STUB_PROVIDERS:\n        return None\n",
+        "import httpx\ndef submit():\n    return httpx.post(\"http://svc-a/jobs\")\ndef stub_fetch():\n    return httpx.get(\"https://api.example/jobs\")\ndef stubborn():\n    return 3\ndef run_placeholder_operation():\n    return None\n",
     )
     .unwrap();
     git(caller_a.path(), &["init", "-b", "master"]);
@@ -230,9 +230,15 @@ fn runtime_api_keeps_stubs_contexts_and_scoped_evidence() {
     );
 
     fs::create_dir_all(infra.path().join("charts/svc-a/templates")).unwrap();
+    fs::create_dir_all(infra.path().join("charts/svc-b/templates")).unwrap();
     fs::write(
         infra.path().join("charts/svc-a/templates/deployment.yaml"),
-        "kind: Deployment\nmetadata:\n  name: svc-a\nspec:\n  template:\n    spec:\n      containers:\n        - name: svc-a\n          image: svc-a:dev\n          resources:\n            limits:\n              nvidia.com/gpu: 1\n          env:\n            - name: SVC_A_URL\n              value: {{ .Values.svcAUrl }}\n",
+        "kind: Deployment\nmetadata:\n  name: svc-a\nspec:\n  template:\n    spec:\n      containers:\n        - name: app\n          image: svc-a:dev\n          volumeMounts:\n            - name: data-a\n              mountPath: /data-a\n        - name: sidecar\n          image: sidecar:dev\n          volumeMounts:\n            - name: side-a\n              mountPath: /side-a\n          env:\n            - name: SVC_A_URL\n              value: {{ .Values.svcAUrl }}\n",
+    )
+    .unwrap();
+    fs::write(
+        infra.path().join("charts/svc-b/templates/deployment.yaml"),
+        "kind: Deployment\nmetadata:\n  name: svc-b\nspec:\n  template:\n    spec:\n      containers:\n        - name: app\n          image: svc-b:dev\n          volumeMounts:\n            - name: data-b\n              mountPath: /data-b\n",
     )
     .unwrap();
     fs::write(
@@ -242,7 +248,7 @@ fn runtime_api_keeps_stubs_contexts_and_scoped_evidence() {
     .unwrap();
     fs::write(
         infra.path().join("charts/svc-a/values-qa.yaml"),
-        "other: \"x\"\n",
+        "svcAUrl: \"http://svc-a\"\nresources:\n  limits:\n    nvidia.com/gpu: 1\n",
     )
     .unwrap();
     git(infra.path(), &["init", "-b", "master"]);
@@ -271,14 +277,15 @@ fn runtime_api_keeps_stubs_contexts_and_scoped_evidence() {
         runtime
             .disconnected_stubs
             .iter()
-            .any(|s| s.repo == "caller-a" && s.function == "_run_stub_operation"),
+            .any(|s| s.repo == "caller-a" && s.function.ends_with("run_placeholder_operation")),
         "{runtime:?}"
     );
     assert!(
-        runtime
-            .disconnected_stubs
-            .iter()
-            .all(|s| s.function != "submit"),
+        runtime.disconnected_stubs.iter().all(|s| {
+            !s.function.ends_with("stub_fetch")
+                && !s.function.ends_with("stubborn")
+                && !s.function.ends_with("submit")
+        }),
         "{runtime:?}"
     );
     assert!(
@@ -291,11 +298,43 @@ fn runtime_api_keeps_stubs_contexts_and_scoped_evidence() {
     assert!(
         runtime.services.iter().any(|s| {
             s.repo == "infra"
+                && s.workload == "svc-a"
+                && s.context == "qa"
                 && s.resources
                     .iter()
                     .any(|r| r.resource == "nvidia.com/gpu" && r.quantity == "1")
         }),
         "{runtime:?}"
+    );
+    assert!(
+        runtime.services.iter().all(|s| {
+            !(s.repo == "infra"
+                && s.workload == "svc-a"
+                && s.context == "dev"
+                && s.resources.iter().any(|r| r.resource == "nvidia.com/gpu"))
+        }),
+        "{runtime:?}"
+    );
+    let svc_a_mounts: Vec<_> = runtime
+        .services
+        .iter()
+        .filter(|s| s.repo == "infra" && s.workload == "svc-a" && s.container == "app")
+        .flat_map(|s| s.storage.iter().map(|m| m.structural_value.clone()))
+        .collect();
+    assert!(
+        svc_a_mounts.iter().any(|m| m.contains("/data-a")),
+        "{runtime:?}"
+    );
+    assert!(
+        svc_a_mounts.iter().all(|m| !m.contains("/data-b")),
+        "{runtime:?}"
+    );
+    assert!(
+        runtime
+            .unresolved_clients
+            .iter()
+            .all(|c| { c.repo != "caller-a" || c.context == "source" || c.context.is_empty() }),
+        "unrelated infra overlays must not create unresolved caller rows: {runtime:?}"
     );
 
     let scoped = arch.impact("caller-a:app.py").unwrap();

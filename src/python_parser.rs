@@ -77,7 +77,8 @@ impl LanguageParser for PythonParser {
             name_binds: &mut name_binds,
         };
         collect_python_runtime(root, bytes, in_test_file, "", &mut runtime);
-        let disconnected_stubs = collect_disconnected_stubs(root, bytes, in_test_file, &clients);
+        let disconnected_stubs =
+            collect_disconnected_stubs(root, bytes, &self.module_path, in_test_file, &clients);
         FileIr {
             language: "python".into(),
             module: Some(self.module_path.clone()),
@@ -194,48 +195,78 @@ fn collect_python_runtime(
 fn collect_disconnected_stubs(
     node: Node,
     src: &[u8],
+    module: &str,
     in_test_file: bool,
     clients: &[HttpClientIr],
 ) -> Vec<DisconnectedStubIr> {
     let mut out = Vec::new();
-    collect_disconnected_stubs_walk(node, src, in_test_file, clients, &mut out);
+    collect_disconnected_stubs_walk(node, src, module, None, in_test_file, clients, &mut out);
     out
 }
 
 fn collect_disconnected_stubs_walk(
     node: Node,
     src: &[u8],
+    module: &str,
+    class_name: Option<&str>,
     in_test_file: bool,
     clients: &[HttpClientIr],
     out: &mut Vec<DisconnectedStubIr>,
 ) {
+    if node.kind() == "class_definition" {
+        if let Some(name) = field_text(node, "name", src) {
+            let mut c = node.walk();
+            for child in node.children(&mut c) {
+                collect_disconnected_stubs_walk(
+                    child,
+                    src,
+                    module,
+                    Some(&name),
+                    in_test_file,
+                    clients,
+                    out,
+                );
+            }
+            return;
+        }
+    }
     if node.kind() == "function_definition" {
         if let Some(name) = field_text(node, "name", src) {
+            let qualname = if let Some(class_name) = class_name {
+                format!("{module}.{class_name}.{name}")
+            } else {
+                format!("{module}.{name}")
+            };
             let body = node
                 .child_by_field_name("body")
                 .map(|b| node_text(b, src))
                 .unwrap_or_default();
-            let named_stub = name.to_ascii_lowercase().contains("stub");
-            let stub_flag = body.contains("ENABLE_STUB_PROVIDERS");
-            let has_http = clients.iter().any(|c| c.caller == name);
-            if (named_stub || stub_flag) && !has_http {
+            let has_http = clients.iter().any(|c| c.caller == qualname);
+            if !has_http && placeholder_or_failure_branch(&body) {
                 out.push(DisconnectedStubIr {
-                    function: name,
-                    reason: if stub_flag {
-                        "ENABLE_STUB_PROVIDERS".into()
-                    } else {
-                        "stub_function".into()
-                    },
+                    function: qualname,
+                    reason: "placeholder_or_failure_branch".into(),
                     line: node.start_position().row as u32 + 1,
                     in_test: in_test_file,
                 });
             }
+            return;
         }
     }
     let mut c = node.walk();
     for child in node.children(&mut c) {
-        collect_disconnected_stubs_walk(child, src, in_test_file, clients, out);
+        collect_disconnected_stubs_walk(child, src, module, class_name, in_test_file, clients, out);
     }
+}
+
+fn placeholder_or_failure_branch(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    lower.contains("notimplemented")
+        || lower.contains("not_implemented")
+        || lower.contains("raise ")
+        || body.contains("return None")
+        || lower.contains("fail_job")
+        || lower.contains("provider_disabled")
 }
 
 fn getenv_read(call: Node, src: &[u8], in_test: bool) -> Option<ConfigReadIr> {
