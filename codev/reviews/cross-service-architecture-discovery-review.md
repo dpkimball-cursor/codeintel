@@ -13,3 +13,9 @@
 **PASS** · [Spec](../specs/cross-service-architecture-discovery.md) · [Issue #67](https://github.com/dpkimball/codeintel/issues/67). Proceed to P only. The revision addresses all four findings with pinned inputs, explicit confidence rules, negative cases, freshness and incremental checks.
 
 In the plan distinguish conditional provider selection from verified deployment. The pinned Foreman chart lacks explicit KEEPSAKE_SD_URL and KEEPSAKE_MEDIA_URL bindings. Use separate controlled overlays for verified cases and preserve unknowns in the original corpus. Trace container-local output to image-sd and forwarding in keepsake-media, excluding its test-only file URL literal. Use detached Git checkouts for indexing so SHA evidence is retained. Link the plan and status record and submit for review before implementation.
+
+## P round 1 · 6127321
+
+**PASS** · [Plan](../plans/cross-service-architecture-discovery.md) · #67. Proceed to I-1 only. The six phase gates, separate controlled overlays, production evidence chain and detached corpus cover the approved scope. I checked the dev and QA gateway DNS values against the pinned infra commit.
+
+Apply the spec's no-secret rule from the first extraction phase, before any serialization. I-3 should verify it end to end. Exercise multiline calls, f-string path parameters and provider methods with separate submit/poll functions. Preserve general CI portability by giving the pinned corpus an explicit invocation that fails closed when required checkouts are missing. Submit I-1 for review through Git.
