@@ -114,11 +114,11 @@ def poll(base, job_id):
 fn two_services_sharing_jobs_are_both_extracted() {
     let a = parse(
         "gateway.py",
-        "@app.post(\"/jobs\")\ndef submit():\n    pass\n",
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/jobs\")\ndef submit():\n    pass\n",
     );
     let b = parse(
         "other.py",
-        "@app.post(\"/jobs\")\ndef submit():\n    pass\n",
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/jobs\")\ndef submit():\n    pass\n",
     );
     assert_eq!(a.http_endpoints[0].path_template, "/jobs");
     assert_eq!(b.http_endpoints[0].path_template, "/jobs");
@@ -185,7 +185,9 @@ fn index_persists_scrubbed_http_facts() {
     fs::write(
         repo.path().join("app.py"),
         r#"
+from fastapi import FastAPI
 import httpx
+app = FastAPI()
 @app.post("/jobs")
 def submit():
     return httpx.post("https://user:s3cret@host/jobs?token=leak")
@@ -210,6 +212,8 @@ def submit():
     let mut clients = Vec::new();
     for v in db.list(&codeintel::ids::prefix_http_cl("demo")).unwrap() {
         let rec: HttpClientRecord = serde_json::from_slice(v.payload.as_ref().unwrap()).unwrap();
+        assert!(!v.object_id.0.contains("s3cret"), "{}", v.object_id.0);
+        assert!(!v.object_id.0.contains("leak"), "{}", v.object_id.0);
         clients.push(rec);
     }
     db.close().unwrap();
@@ -254,4 +258,174 @@ fn pinned_corpus_fails_closed_when_checkout_missing() {
     )
     .unwrap_err();
     assert!(err.contains("missing checkout"), "{err}");
+}
+
+fn stored_blob(ir: &codeintel::parser::FileIr) -> String {
+    format!("{:?}{:?}", ir.http_endpoints, ir.http_clients)
+}
+
+#[test]
+fn unsupported_url_expr_does_not_persist_literals() {
+    let src = r#"
+import httpx
+def leak():
+    return httpx.get(build_url("marker_private_value"))
+"#;
+    let ir = parse("client.py", src);
+    let cl = ir.http_clients.first().expect("client");
+    assert_eq!(cl.url_expr, "unknown");
+    assert_eq!(cl.path_template, "unknown");
+    let dumped = stored_blob(&ir);
+    assert!(!dumped.contains("marker_private_value"), "{dumped}");
+}
+
+#[test]
+fn query_with_space_is_scrubbed_before_split() {
+    let src = r#"
+import httpx
+def leak():
+    return httpx.get("https://host/jobs?foo=a marker_private_value")
+"#;
+    let ir = parse("client.py", src);
+    let cl = ir.http_clients.first().expect("client");
+    let dumped = stored_blob(&ir);
+    assert!(
+        !cl.url_expr.contains("marker_private_value"),
+        "{}",
+        cl.url_expr
+    );
+    assert!(!dumped.contains("marker_private_value"), "{dumped}");
+}
+
+#[test]
+fn sqlmodel_session_get_is_not_http() {
+    let src = r#"
+from sqlmodel import Session
+def load(session: Session, uid):
+    return session.get(User, uid)
+"#;
+    let ir = parse("db.py", src);
+    assert!(ir.http_clients.is_empty(), "{:?}", ir.http_clients);
+}
+
+#[test]
+fn arbitrary_method_decorator_is_not_fastapi() {
+    let src = r#"
+@cached.get("/jobs")
+def submit():
+    pass
+"#;
+    let ir = parse("cache.py", src);
+    assert!(ir.http_endpoints.is_empty(), "{:?}", ir.http_endpoints);
+}
+
+#[test]
+fn keyword_url_and_requests_request_are_extracted() {
+    let src = r#"
+import httpx
+import requests
+def via_kw():
+    return httpx.get(url="https://api.example/jobs")
+def via_request():
+    return requests.request("POST", "https://example/jobs")
+"#;
+    let ir = parse("client.py", src);
+    assert!(ir
+        .http_clients
+        .iter()
+        .any(|c| { c.library == "httpx" && c.method == "GET" && c.path_template == "/jobs" }));
+    assert!(ir
+        .http_clients
+        .iter()
+        .any(|c| { c.library == "requests" && c.method == "POST" && c.path_template == "/jobs" }));
+}
+
+#[test]
+fn mid_path_placeholders_are_preserved() {
+    let src = r#"
+import httpx
+def poll():
+    return httpx.get("https://example/jobs/{id}/status")
+"#;
+    let ir = parse("client.py", src);
+    let cl = ir.http_clients.first().expect("client");
+    assert_eq!(cl.path_template, "/jobs/{id}/status");
+}
+
+#[test]
+fn two_same_method_calls_on_one_line_have_distinct_ids() {
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init"]);
+    fs::write(
+        repo.path().join("app.py"),
+        "import httpx\ndef both():\n    httpx.get(\"/a\"); httpx.get(\"/b\")\n",
+    )
+    .unwrap();
+    git(repo.path(), &["add", "app.py"]);
+    git(repo.path(), &["commit", "-m", "init"]);
+    let store = tempfile::tempdir().unwrap();
+    index(IndexOptions {
+        repo_root: repo.path().to_path_buf(),
+        store_path: store.path().to_path_buf(),
+        name: Some("demo".into()),
+    })
+    .unwrap();
+    let db = open_store(store.path()).unwrap();
+    let ids: Vec<String> = db
+        .list(&codeintel::ids::prefix_http_cl("demo"))
+        .unwrap()
+        .into_iter()
+        .map(|v| v.object_id.0)
+        .collect();
+    db.close().unwrap();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
+fn constructed_httpx_client_is_extracted() {
+    let src = r#"
+import httpx
+def fetch():
+    client = httpx.Client()
+    return client.get("https://api.example/jobs")
+"#;
+    let ir = parse("client.py", src);
+    assert!(ir
+        .http_clients
+        .iter()
+        .any(|c| c.method == "GET" && c.path_template == "/jobs"));
+}
+
+#[test]
+fn persist_omits_unsupported_literal_from_ids_and_payloads() {
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init"]);
+    fs::write(
+        repo.path().join("app.py"),
+        "import httpx\ndef leak():\n    return httpx.get(build_url(\"marker_private_value\"))\n",
+    )
+    .unwrap();
+    git(repo.path(), &["add", "app.py"]);
+    git(repo.path(), &["commit", "-m", "init"]);
+    let store = tempfile::tempdir().unwrap();
+    index(IndexOptions {
+        repo_root: repo.path().to_path_buf(),
+        store_path: store.path().to_path_buf(),
+        name: Some("demo".into()),
+    })
+    .unwrap();
+    let db = open_store(store.path()).unwrap();
+    for v in db.list(&codeintel::ids::prefix_http_cl("demo")).unwrap() {
+        assert!(
+            !v.object_id.0.contains("marker_private_value"),
+            "{}",
+            v.object_id.0
+        );
+        let rec: HttpClientRecord = serde_json::from_slice(v.payload.as_ref().unwrap()).unwrap();
+        let dumped = format!("{rec:?}");
+        assert!(!dumped.contains("marker_private_value"), "{dumped}");
+        assert_eq!(rec.url_expr, "unknown");
+    }
+    db.close().unwrap();
 }

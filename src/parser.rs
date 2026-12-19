@@ -38,6 +38,7 @@ pub struct HttpClientIr {
     pub library: String,
     pub caller: String,
     pub line: u32,
+    pub col: u32,
     pub in_test: bool,
     /// `submit`, `poll`, or empty when unpaired.
     pub job_role: String,

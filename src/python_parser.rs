@@ -1,6 +1,7 @@
 use crate::model::{SymbolKind, Visibility};
 use crate::parser::{FileIr, HttpClientIr, HttpEndpointIr, LanguageParser, SymbolIr};
 use crate::redact::scrub_http_text;
+use std::collections::HashSet;
 use tree_sitter::{Node, Parser};
 
 pub struct PythonParser {
@@ -44,6 +45,7 @@ impl LanguageParser for PythonParser {
         };
         let root = tree.root_node();
         let bytes = source.as_bytes();
+        let ctx = collect_http_context(root, bytes);
         let mut symbols = Vec::new();
         let mut endpoints = Vec::new();
         let mut clients = Vec::new();
@@ -53,6 +55,7 @@ impl LanguageParser for PythonParser {
             &self.module_path,
             None,
             in_test_file,
+            &ctx,
             &mut symbols,
             &mut endpoints,
             &mut clients,
@@ -76,6 +79,17 @@ impl LanguageParser for PythonParser {
     }
 }
 
+#[derive(Default)]
+struct HttpContext {
+    fastapi_names: HashSet<String>,
+    http_clients: HashSet<String>,
+    sql_sessions: HashSet<String>,
+    imported_fastapi: bool,
+    imported_httpx: bool,
+    imported_requests: bool,
+    imported_sqlmodel_session: bool,
+}
+
 fn is_test_path(path: &str) -> bool {
     let p = path.replace('\\', "/");
     p.contains("/tests/")
@@ -92,6 +106,7 @@ fn walk(
     module: &str,
     class_name: Option<&str>,
     in_test_file: bool,
+    ctx: &HttpContext,
     symbols: &mut Vec<SymbolIr>,
     endpoints: &mut Vec<HttpEndpointIr>,
     clients: &mut Vec<HttpClientIr>,
@@ -118,6 +133,7 @@ fn walk(
                             module,
                             Some(&name),
                             in_test_file,
+                            ctx,
                             symbols,
                             endpoints,
                             clients,
@@ -145,9 +161,9 @@ fn walk(
                     line,
                     in_test,
                 ));
-                collect_decorators(node, src, &qualname, in_test, endpoints);
+                collect_decorators(node, src, &qualname, in_test, ctx, endpoints);
                 if let Some(body) = node.child_by_field_name("body") {
-                    collect_clients(body, src, &qualname, in_test, clients);
+                    collect_clients(body, src, &qualname, in_test, ctx, clients);
                 }
                 return;
             }
@@ -161,6 +177,7 @@ fn walk(
                     module,
                     class_name,
                     in_test_file,
+                    ctx,
                     symbols,
                     endpoints,
                     clients,
@@ -178,10 +195,188 @@ fn walk(
             module,
             class_name,
             in_test_file,
+            ctx,
             symbols,
             endpoints,
             clients,
         );
+    }
+}
+
+fn collect_http_context(root: Node, src: &[u8]) -> HttpContext {
+    let mut ctx = HttpContext::default();
+    collect_http_context_node(root, src, &mut ctx);
+    ctx
+}
+
+fn collect_http_context_node(node: Node, src: &[u8], ctx: &mut HttpContext) {
+    match node.kind() {
+        "import_statement" | "import_from_statement" => note_imports(node, src, ctx),
+        "assignment" | "augmented_assignment" => note_assignment(node, src, ctx),
+        "with_statement" => note_with(node, src, ctx),
+        "typed_parameter" | "typed_default_parameter" => note_typed_param(node, src, ctx),
+        _ => {}
+    }
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        collect_http_context_node(child, src, ctx);
+    }
+}
+
+fn note_imports(node: Node, src: &[u8], ctx: &mut HttpContext) {
+    let text = node_text(node, src);
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("fastapi") {
+        ctx.imported_fastapi = true;
+    }
+    if lower.contains("httpx") {
+        ctx.imported_httpx = true;
+    }
+    if lower.contains("requests") {
+        ctx.imported_requests = true;
+    }
+    if lower.contains("sqlmodel") && lower.contains("session") {
+        ctx.imported_sqlmodel_session = true;
+    }
+}
+
+fn note_assignment(node: Node, src: &[u8], ctx: &mut HttpContext) {
+    let Some(left) = node.child_by_field_name("left") else {
+        return;
+    };
+    let Some(right) = node.child_by_field_name("right") else {
+        return;
+    };
+    let Some(name) = binding_name(left, src) else {
+        return;
+    };
+    classify_binding(&name, right, src, ctx);
+}
+
+fn note_with(node: Node, src: &[u8], ctx: &mut HttpContext) {
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        if child.kind() != "with_clause" && child.kind() != "with_item" {
+            continue;
+        }
+        note_with_items(child, src, ctx);
+    }
+}
+
+fn note_with_items(node: Node, src: &[u8], ctx: &mut HttpContext) {
+    if node.kind() == "as_pattern" {
+        let value = node
+            .child_by_field_name("value")
+            .or_else(|| node.named_child(0));
+        let alias = node
+            .child_by_field_name("alias")
+            .or_else(|| node.named_child(1));
+        if let (Some(value), Some(alias)) = (value, alias) {
+            if let Some(name) = binding_name(alias, src) {
+                classify_binding(&name, value, src, ctx);
+            }
+        }
+    }
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        note_with_items(child, src, ctx);
+    }
+}
+
+fn note_typed_param(node: Node, src: &[u8], ctx: &mut HttpContext) {
+    let name = node
+        .child_by_field_name("name")
+        .or_else(|| node.named_child(0))
+        .and_then(|n| binding_name(n, src));
+    let ty = node
+        .child_by_field_name("type")
+        .map(|n| node_text(n, src).to_ascii_lowercase());
+    let (Some(name), Some(ty)) = (name, ty) else {
+        return;
+    };
+    if is_http_client_type(&ty) {
+        ctx.http_clients.insert(name);
+    } else if is_sql_session_type(&ty) {
+        ctx.sql_sessions.insert(name);
+    }
+}
+
+fn classify_binding(name: &str, value: Node, src: &[u8], ctx: &mut HttpContext) {
+    let expr = constructor_text(value, src);
+    let lower = expr.to_ascii_lowercase();
+    if is_fastapi_constructor(&lower) {
+        ctx.fastapi_names.insert(name.to_string());
+        return;
+    }
+    if is_http_client_constructor(&lower) {
+        ctx.http_clients.insert(name.to_string());
+        return;
+    }
+    if is_sql_session_constructor(&lower, ctx) {
+        ctx.sql_sessions.insert(name.to_string());
+    }
+}
+
+fn constructor_text(node: Node, src: &[u8]) -> String {
+    if node.kind() == "call" {
+        if let Some(func) = node.child_by_field_name("function") {
+            return node_text(func, src);
+        }
+    }
+    node_text(node, src)
+}
+
+fn is_fastapi_constructor(lower: &str) -> bool {
+    lower == "fastapi"
+        || lower == "apirouter"
+        || lower.ends_with(".fastapi")
+        || lower.ends_with(".apirouter")
+}
+
+fn is_http_client_constructor(lower: &str) -> bool {
+    lower == "httpx.client"
+        || lower == "httpx.asyncclient"
+        || lower == "requests.session"
+        || lower.ends_with(".httpx.client")
+        || lower.ends_with(".httpx.asyncclient")
+        || lower.ends_with(".requests.session")
+}
+
+fn is_http_client_type(lower: &str) -> bool {
+    lower.contains("httpx.client")
+        || lower.contains("httpx.asyncclient")
+        || lower.contains("requests.session")
+}
+
+fn is_sql_session_type(lower: &str) -> bool {
+    lower.contains("sqlmodel") || lower == "session" || lower.ends_with(".session")
+}
+
+fn is_sql_session_constructor(lower: &str, ctx: &HttpContext) -> bool {
+    if lower.contains("sqlmodel") {
+        return true;
+    }
+    if lower == "session" || lower.ends_with(".session") {
+        return ctx.imported_sqlmodel_session && !lower.contains("requests");
+    }
+    false
+}
+
+fn binding_name(node: Node, src: &[u8]) -> Option<String> {
+    match node.kind() {
+        "identifier" => Some(node_text(node, src)),
+        "attribute" => {
+            let text = node_text(node, src);
+            if is_safe_attr_path(&text) {
+                Some(text)
+            } else {
+                None
+            }
+        }
+        "as_pattern_target" | "pattern_list" => {
+            node.named_child(0).and_then(|n| binding_name(n, src))
+        }
+        _ => None,
     }
 }
 
@@ -190,6 +385,7 @@ fn collect_decorators(
     src: &[u8],
     handler: &str,
     in_test: bool,
+    ctx: &HttpContext,
     endpoints: &mut Vec<HttpEndpointIr>,
 ) {
     let Some(parent) = func.parent() else {
@@ -203,7 +399,7 @@ fn collect_decorators(
         if child.kind() != "decorator" {
             continue;
         }
-        if let Some(ep) = endpoint_from_decorator(child, src, handler, in_test) {
+        if let Some(ep) = endpoint_from_decorator(child, src, handler, in_test, ctx) {
             endpoints.push(ep);
         }
     }
@@ -214,22 +410,45 @@ fn endpoint_from_decorator(
     src: &[u8],
     handler: &str,
     in_test: bool,
+    ctx: &HttpContext,
 ) -> Option<HttpEndpointIr> {
     let call = decorator
         .named_child(0)
         .filter(|n| n.kind() == "call")
         .or_else(|| find_kind(decorator, "call"))?;
     let func = call.child_by_field_name("function")?;
+    if !is_proven_fastapi_decorator(func, src, ctx) {
+        return None;
+    }
     let method = http_method_from_callee(&node_text(func, src))?;
+    if method == "REQUEST" {
+        return None;
+    }
     let args = call.child_by_field_name("arguments")?;
-    let path = first_arg_path(args, src)?;
+    let path = structural_url_from_args(args, src, false)?;
     Some(HttpEndpointIr {
         method,
-        path_template: scrub_http_text(&path),
+        path_template: scrub_http_text(&path_from_url_expr(&path)),
         handler: handler.to_string(),
         line: decorator.start_position().row as u32 + 1,
         in_test,
     })
+}
+
+fn is_proven_fastapi_decorator(func: Node, src: &[u8], ctx: &HttpContext) -> bool {
+    if func.kind() != "attribute" {
+        return false;
+    }
+    let Some(object) = func.child_by_field_name("object") else {
+        return false;
+    };
+    let Some(receiver) = binding_name(object, src) else {
+        return false;
+    };
+    if ctx.fastapi_names.contains(&receiver) {
+        return true;
+    }
+    ctx.imported_fastapi && matches!(receiver.as_str(), "app" | "router" | "api")
 }
 
 fn collect_clients(
@@ -237,28 +456,40 @@ fn collect_clients(
     src: &[u8],
     caller: &str,
     in_test: bool,
+    ctx: &HttpContext,
     clients: &mut Vec<HttpClientIr>,
 ) {
     if node.kind() == "call" {
-        if let Some(cl) = client_from_call(node, src, caller, in_test) {
+        if let Some(cl) = client_from_call(node, src, caller, in_test, ctx) {
             clients.push(cl);
         }
     }
     let mut c = node.walk();
     for child in node.children(&mut c) {
-        collect_clients(child, src, caller, in_test, clients);
+        collect_clients(child, src, caller, in_test, ctx, clients);
     }
 }
 
-fn client_from_call(call: Node, src: &[u8], caller: &str, in_test: bool) -> Option<HttpClientIr> {
+fn client_from_call(
+    call: Node,
+    src: &[u8],
+    caller: &str,
+    in_test: bool,
+    ctx: &HttpContext,
+) -> Option<HttpClientIr> {
     let func = call.child_by_field_name("function")?;
     let callee = node_text(func, src);
     if callee.contains("TestClient") {
         return None;
     }
-    let (library, method) = client_library_method(&callee)?;
+    let (library, mut method) = proven_client_library_method(func, src, ctx)?;
     let args = call.child_by_field_name("arguments")?;
-    let url_expr = first_arg_raw(args, src).unwrap_or_default();
+    let request_style = method == "REQUEST";
+    if request_style {
+        method = request_method_from_args(args, src).unwrap_or_else(|| "REQUEST".into());
+    }
+    let url_expr =
+        structural_url_from_args(args, src, request_style).unwrap_or_else(|| "unknown".into());
     let path_template = path_from_url_expr(&url_expr);
     let scrubbed_url = scrub_http_text(&url_expr);
     let scrubbed_path = scrub_http_text(&path_template);
@@ -269,27 +500,43 @@ fn client_from_call(call: Node, src: &[u8], caller: &str, in_test: bool) -> Opti
         library,
         caller: caller.to_string(),
         line: call.start_position().row as u32 + 1,
+        col: call.start_position().column as u32 + 1,
         in_test,
         job_role: String::new(),
     })
 }
 
-fn client_library_method(callee: &str) -> Option<(String, String)> {
+fn proven_client_library_method(
+    func: Node,
+    src: &[u8],
+    ctx: &HttpContext,
+) -> Option<(String, String)> {
+    let callee = node_text(func, src);
+    let method = http_method_from_callee(&callee)?;
     let lower = callee.to_ascii_lowercase();
-    let method = http_method_from_callee(callee)?;
     if lower.starts_with("httpx.") || lower.contains(".httpx.") {
         return Some(("httpx".into(), method));
     }
     if lower.starts_with("requests.") || lower.contains(".requests.") {
         return Some(("requests".into(), method));
     }
-    // Instance clients: `client.post(...)`, `self._client.get(...)`.
-    if lower.ends_with(&format!(
-        ".{method_lower}",
-        method_lower = method.to_ascii_lowercase()
-    )) && (lower.contains("client") || lower.contains("session") || lower.contains("http"))
-    {
-        return Some(("http".into(), method));
+    if func.kind() != "attribute" {
+        return None;
+    }
+    let object = func.child_by_field_name("object")?;
+    let receiver = binding_name(object, src)?;
+    if ctx.sql_sessions.contains(&receiver) {
+        return None;
+    }
+    if ctx.http_clients.contains(&receiver) {
+        let library = if ctx.imported_httpx {
+            "httpx"
+        } else if ctx.imported_requests {
+            "requests"
+        } else {
+            "http"
+        };
+        return Some((library.into(), method));
     }
     None
 }
@@ -309,31 +556,109 @@ fn http_method_from_callee(callee: &str) -> Option<String> {
     }
 }
 
-fn first_arg_path(args: Node, src: &[u8]) -> Option<String> {
-    let raw = first_arg_raw(args, src)?;
-    Some(path_from_url_expr(&raw))
+fn request_method_from_args(args: Node, src: &[u8]) -> Option<String> {
+    if let Some(kw) = keyword_arg(args, src, "method") {
+        return string_or_ident(kw, src).map(|s| s.to_ascii_uppercase());
+    }
+    first_positional(args).and_then(|n| string_or_ident(n, src).map(|s| s.to_ascii_uppercase()))
 }
 
-fn first_arg_raw(args: Node, src: &[u8]) -> Option<String> {
+fn structural_url_from_args(args: Node, src: &[u8], request_style: bool) -> Option<String> {
+    if let Some(kw) = keyword_arg(args, src, "url") {
+        return Some(structural_url(kw, src));
+    }
+    let positional: Vec<Node> = positional_args(args);
+    let node = if request_style {
+        positional.get(1).copied()
+    } else {
+        positional.first().copied()
+    }?;
+    Some(structural_url(node, src))
+}
+
+fn positional_args<'a>(args: Node<'a>) -> Vec<Node<'a>> {
+    let mut out = Vec::new();
     let mut c = args.walk();
     for child in args.named_children(&mut c) {
-        if child.kind() == "keyword_argument" {
+        if child.kind() != "keyword_argument" {
+            out.push(child);
+        }
+    }
+    out
+}
+
+fn first_positional<'a>(args: Node<'a>) -> Option<Node<'a>> {
+    positional_args(args).into_iter().next()
+}
+
+fn keyword_arg<'a>(args: Node<'a>, src: &[u8], name: &str) -> Option<Node<'a>> {
+    let mut c = args.walk();
+    for child in args.named_children(&mut c) {
+        if child.kind() != "keyword_argument" {
             continue;
         }
-        return Some(expr_text(child, src));
+        let key = child
+            .child_by_field_name("name")
+            .map(|n| node_text(n, src))
+            .unwrap_or_default();
+        if key == name {
+            return child.child_by_field_name("value");
+        }
     }
     None
 }
 
-fn expr_text(node: Node, src: &[u8]) -> String {
+fn string_or_ident(node: Node, src: &[u8]) -> Option<String> {
     match node.kind() {
-        "string" | "concatenated_string" => string_literal_value(node, src),
-        "interpolation" => format!("{{{}}}", node_text(node, src)),
-        _ => node_text(node, src),
+        "string" | "concatenated_string" => Some(string_literal_value(node, src)),
+        "identifier" => Some(node_text(node, src)),
+        _ => None,
+    }
+}
+
+fn structural_url(node: Node, src: &[u8]) -> String {
+    match node.kind() {
+        "string" | "concatenated_string" => {
+            let value = string_literal_value(node, src);
+            if value.is_empty() {
+                "unknown".into()
+            } else {
+                value
+            }
+        }
+        "identifier" => {
+            let name = node_text(node, src);
+            if is_valid_identifier(&name) {
+                name
+            } else {
+                "unknown".into()
+            }
+        }
+        "attribute" => {
+            let text = node_text(node, src);
+            if is_safe_attr_path(&text) {
+                text
+            } else {
+                "unknown".into()
+            }
+        }
+        "parenthesized_expression" => node
+            .named_child(0)
+            .map(|n| structural_url(n, src))
+            .unwrap_or_else(|| "unknown".into()),
+        _ => "unknown".into(),
     }
 }
 
 fn string_literal_value(node: Node, src: &[u8]) -> String {
+    if node.kind() == "concatenated_string" {
+        let mut out = String::new();
+        let mut c = node.walk();
+        for child in node.named_children(&mut c) {
+            out.push_str(&string_literal_value(child, src));
+        }
+        return out;
+    }
     if node.kind() == "string" {
         let mut out = String::new();
         let mut c = node.walk();
@@ -341,33 +666,61 @@ fn string_literal_value(node: Node, src: &[u8]) -> String {
             match child.kind() {
                 "string_content" => out.push_str(&node_text(child, src)),
                 "interpolation" => {
-                    let inner = child
-                        .named_child(0)
-                        .map(|n| node_text(n, src))
-                        .unwrap_or_else(|| node_text(child, src));
                     out.push('{');
-                    out.push_str(&inner);
+                    out.push_str(&safe_interpolation(child, src));
                     out.push('}');
                 }
                 _ => {}
             }
         }
         if out.is_empty() {
-            let raw = node_text(node, src);
-            return raw
-                .trim_start_matches(['f', 'F', 'r', 'R', 'b', 'B'])
-                .trim_matches(|c| c == '"' || c == '\'')
-                .to_string();
+            return "unknown".into();
         }
         return out;
     }
-    node_text(node, src)
+    "unknown".into()
+}
+
+fn safe_interpolation(node: Node, src: &[u8]) -> String {
+    let inner = node.named_child(0).unwrap_or(node);
+    match inner.kind() {
+        "identifier" => {
+            let name = node_text(inner, src);
+            if is_valid_identifier(&name) {
+                name
+            } else {
+                "unknown".into()
+            }
+        }
+        "attribute" => {
+            let text = node_text(inner, src);
+            if is_safe_attr_path(&text) {
+                text
+            } else {
+                "unknown".into()
+            }
+        }
+        _ => "unknown".into(),
+    }
 }
 
 fn path_from_url_expr(expr: &str) -> String {
     let trimmed = expr.trim().trim_matches(|c| c == '"' || c == '\'');
-    if let Some(idx) = trimmed.find("}/") {
-        return trimmed[idx + 1..].to_string();
+    if trimmed.is_empty() || trimmed == "unknown" {
+        return "unknown".into();
+    }
+    // Leading base interpolation only: `{self._base}/v1/jobs` → `/v1/jobs`.
+    // Mid-path placeholders such as `/jobs/{id}/status` stay intact.
+    if trimmed.starts_with('{') {
+        if let Some(end) = trimmed.find('}') {
+            let rest = &trimmed[end + 1..];
+            if rest.starts_with('/') {
+                return rest.to_string();
+            }
+            if rest.is_empty() {
+                return "/".into();
+            }
+        }
     }
     if let Some(scheme) = trimmed.find("://") {
         let rest = &trimmed[scheme + 3..];
@@ -379,7 +732,10 @@ fn path_from_url_expr(expr: &str) -> String {
     if trimmed.starts_with('/') {
         return trimmed.to_string();
     }
-    trimmed.to_string()
+    if is_valid_identifier(trimmed) || is_safe_attr_path(trimmed) {
+        return "unknown".into();
+    }
+    "unknown".into()
 }
 
 fn pair_submit_poll(clients: &mut [HttpClientIr]) {
@@ -480,6 +836,15 @@ fn symbol(
 
 fn is_valid_identifier(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+fn is_safe_attr_path(s: &str) -> bool {
+    !s.is_empty()
+        && s.split('.').all(|part| {
+            let p = part.strip_prefix('_').unwrap_or(part);
+            is_valid_identifier(part)
+                || (!p.is_empty() && is_valid_identifier(p) && part.starts_with('_'))
+        })
 }
 
 /// Derive a Python module path from a file path relative to repo root.

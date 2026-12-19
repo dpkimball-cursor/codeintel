@@ -340,7 +340,7 @@ fn index_one_file(ctx: &IndexFileCtx<'_>) -> Result<Option<(FileIr, usize)>> {
         add_edge(&mut tx, &mut edge_ids, REL_CONTAINS, &fid, &eid, provenance);
     }
     for cl in &ir.http_clients {
-        let cid = http_client_id(name, &file.path, cl.line, &cl.method);
+        let cid = http_client_id(name, &file.path, cl.line, cl.col, &cl.method);
         let rec = HttpClientRecord {
             file_path: file.path.clone(),
             method: cl.method.clone(),

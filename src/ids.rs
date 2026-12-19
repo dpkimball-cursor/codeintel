@@ -106,8 +106,10 @@ pub fn http_endpoint_id(repo: &str, path: &str, method: &str, route: &str, line:
     ))
 }
 
-pub fn http_client_id(repo: &str, path: &str, line: u32, method: &str) -> ObjectId {
-    ObjectId::new(format!("code://http-cl/{repo}/{path}/{line}/{method}"))
+pub fn http_client_id(repo: &str, path: &str, line: u32, col: u32, method: &str) -> ObjectId {
+    ObjectId::new(format!(
+        "code://http-cl/{repo}/{path}/{line}/{col}/{method}"
+    ))
 }
 
 pub fn prefix_http_ep(name: &str) -> String {

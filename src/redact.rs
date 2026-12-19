@@ -4,12 +4,19 @@
 ///
 /// Userinfo, query strings, fragments, and secret-shaped tokens are removed.
 /// The result never contains the original secret material.
+///
+/// Scrubbing runs on the whole string first so a query value that contains
+/// whitespace cannot leak the remainder after a split.
 pub fn scrub_http_text(input: &str) -> String {
     if looks_secret(input) {
         return "redacted".into();
     }
-    let mut out = String::with_capacity(input.len());
-    for token in split_keep(input) {
+    let stripped = strip_query_and_fragment(&strip_userinfo(input));
+    if looks_secret(&stripped) {
+        return "redacted".into();
+    }
+    let mut out = String::with_capacity(stripped.len());
+    for token in split_keep(&stripped) {
         out.push_str(&scrub_token(&token));
     }
     out
@@ -102,6 +109,13 @@ mod tests {
             scrubbed == "redacted" || scrubbed.contains("https://host:8000/jobs"),
             "{scrubbed}"
         );
+    }
+
+    #[test]
+    fn query_with_space_does_not_keep_remainder() {
+        let scrubbed = scrub_http_text("https://host/jobs?foo=a marker_private_value");
+        assert!(!scrubbed.contains("marker_private_value"), "{scrubbed}");
+        assert!(scrubbed.contains("https://host/jobs"), "{scrubbed}");
     }
 
     #[test]
