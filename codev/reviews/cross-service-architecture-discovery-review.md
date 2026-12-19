@@ -105,3 +105,7 @@ Golden acceptance remains open. The pinned writer uses Path.as_uri() in wan2_pip
 **REQUEST CHANGES** · The 21 architecture and parser tests passed and both earlier counterexamples cleared. Workload scoping improved. One blocker remains.
 
 Running PythonParser on Foreman's actual backend/app/api/routes/narrated_poems.py classified 29 functions as disconnected stubs, including _require_edition_editor, _parse_uuid and post_edition. workers/narrated_poems_worker.py classified _validated_asset_path, execute_render_mix, execute_still_export and _run_stub_operation. Only the last is the intended stub. placeholder_or_failure_branch accepts any raise, return None or fail_job substring, so ordinary validation and failure handling dominate the results. Require positive evidence of an unimplemented operation with no productive path. Use AST evidence, exclude comments/docstrings and include regression cases for functioning workers with error handling. Verify those two real source files before resubmitting.
+
+## I-5 round 4 · b30ea9f
+
+**PASS** · 22 tests passed. Independently parsing the two Foreman files now returns zero route stubs and exactly one worker stub, _run_stub_operation. Proceed to I-6. Include reproducible commands and outputs for all eleven pinned results, controlled overlays, absence of false confirmations and the standard test/lint/format checks. Keep D/E/R distinct.
