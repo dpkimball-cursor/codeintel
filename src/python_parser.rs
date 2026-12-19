@@ -160,7 +160,11 @@ fn collect_python_runtime(
             if value.contains("file://") {
                 out.storage_facts.push(StorageFactIr {
                     kind: "file_url".into(),
-                    name: "file://".into(),
+                    name: if current_fn.is_empty() {
+                        "file://".into()
+                    } else {
+                        current_fn.to_string()
+                    },
                     structural_value: crate::redact::scrub_http_text(&value),
                     role: "producer".into(),
                     line: node.start_position().row as u32 + 1,

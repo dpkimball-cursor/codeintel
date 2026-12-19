@@ -321,12 +321,7 @@ fn file_url_without_shared_contract_is_incompatible() {
     let other = tempfile::tempdir().unwrap();
     fs::write(
         producer.path().join("app.py"),
-        "from fastapi import FastAPI\napp = FastAPI()\n@app.get(\"/jobs/{job_id}\")\ndef poll():\n    pass\n",
-    )
-    .unwrap();
-    fs::write(
-        producer.path().join("storage.py"),
-        "def image_uri(p):\n    return f\"file://{p}\"\n",
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get(\"/jobs/{job_id}\")\ndef poll():\n    return f\"file://{job_id}\"\n",
     )
     .unwrap();
     fs::write(
@@ -725,6 +720,148 @@ fn third_repo_unrelated_call_does_not_create_storage_finding() {
         findings
             .iter()
             .all(|f| !(f.producer_repo == "image-sd" && f.consumer_repo == "tools")),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn external_dns_suffix_is_not_verified() {
+    let store = tempfile::tempdir().unwrap();
+    let server = tempfile::tempdir().unwrap();
+    let caller = tempfile::tempdir().unwrap();
+    let infra = tempfile::tempdir().unwrap();
+    fs::write(
+        server.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/v1/video/jobs\")\ndef submit():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("config.py"),
+        "import os\nSD_URL: str = os.getenv(\"SD_URL\", \"\")\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("client.py"),
+        "import httpx\ndef submit():\n    return httpx.post(f\"{SD_URL}/v1/video/jobs\")\n",
+    )
+    .unwrap();
+    write_caller_chart(
+        infra.path(),
+        "foreman",
+        "SD_URL",
+        "sdUrl",
+        &[("dev", "http://image-sd.unrelated.example:9000")],
+    );
+    write_service(infra.path(), "image-sd", "image-sd", 9000);
+    init_commit(server.path());
+    init_commit(caller.path());
+    init_commit(infra.path());
+    index_repo(store.path(), server.path(), "image-sd");
+    index_repo(store.path(), caller.path(), "foreman");
+    index_repo(store.path(), infra.path(), "dpk-infra");
+    let edges = load_edges(store.path());
+    assert!(
+        edges
+            .iter()
+            .filter(|e| e.from_repo == "foreman")
+            .all(|e| e.confidence != "verified_static"),
+        "{edges:?}"
+    );
+}
+
+#[test]
+fn omitted_port_uses_default_and_is_not_verified_against_8000() {
+    let store = tempfile::tempdir().unwrap();
+    let server = tempfile::tempdir().unwrap();
+    let caller = tempfile::tempdir().unwrap();
+    let infra = tempfile::tempdir().unwrap();
+    fs::write(
+        server.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/v1/video/jobs\")\ndef submit():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("config.py"),
+        "import os\nSD_URL: str = os.getenv(\"SD_URL\", \"\")\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.path().join("client.py"),
+        "import httpx\ndef submit():\n    return httpx.post(f\"{SD_URL}/v1/video/jobs\")\n",
+    )
+    .unwrap();
+    write_caller_chart(
+        infra.path(),
+        "foreman",
+        "SD_URL",
+        "sdUrl",
+        &[("dev", "http://image-sd.dev.svc.cluster.local")],
+    );
+    write_service(infra.path(), "image-sd", "image-sd", 8000);
+    init_commit(server.path());
+    init_commit(caller.path());
+    init_commit(infra.path());
+    index_repo(store.path(), server.path(), "image-sd");
+    index_repo(store.path(), caller.path(), "foreman");
+    index_repo(store.path(), infra.path(), "dpk-infra");
+    let edges = load_edges(store.path());
+    assert!(
+        edges
+            .iter()
+            .filter(|e| e.from_repo == "foreman")
+            .all(|e| e.confidence != "verified_static"),
+        "{edges:?}"
+    );
+}
+
+#[test]
+fn only_media_response_file_url_creates_transfer_finding() {
+    let store = tempfile::tempdir().unwrap();
+    let producer = tempfile::tempdir().unwrap();
+    let health_client = tempfile::tempdir().unwrap();
+    let media_client = tempfile::tempdir().unwrap();
+    fs::write(
+        producer.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get(\"/health\")\ndef health():\n    return \"ok\"\n@app.get(\"/media\")\ndef media():\n    return \"file:///out/panel.png\"\n",
+    )
+    .unwrap();
+    fs::write(
+        producer.path().join("storage.py"),
+        "def unrelated():\n    return \"file:///tmp/other\"\n",
+    )
+    .unwrap();
+    fs::write(
+        health_client.path().join("client.py"),
+        "import httpx\ndef health():\n    return httpx.get(\"http://image-sd/health\")\n",
+    )
+    .unwrap();
+    fs::write(
+        media_client.path().join("client.py"),
+        "import httpx\ndef media():\n    return httpx.get(\"http://image-sd/media\")\n",
+    )
+    .unwrap();
+    init_commit(producer.path());
+    init_commit(health_client.path());
+    init_commit(media_client.path());
+    index_repo(store.path(), producer.path(), "image-sd");
+    index_repo(store.path(), health_client.path(), "health-caller");
+    index_repo(store.path(), media_client.path(), "foreman");
+    let findings = load_findings(store.path());
+    assert!(
+        findings.iter().all(|f| f.consumer_repo != "health-caller"),
+        "{findings:?}"
+    );
+    assert!(
+        findings.iter().any(|f| {
+            f.producer_repo == "image-sd"
+                && f.consumer_repo == "foreman"
+                && f.kind == "incompatible_cross_container"
+                && f.producer_path == "app.py"
+        }),
+        "{findings:?}"
+    );
+    assert!(
+        findings.iter().all(|f| f.producer_path != "storage.py"),
         "{findings:?}"
     );
 }

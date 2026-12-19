@@ -53,7 +53,7 @@ pub fn link_runtime(store: &BinderStore) -> Result<u64> {
         }
     }
 
-    let findings = storage_findings(&edges, &clients, &storage, &contexts);
+    let findings = storage_findings(&edges, &clients, &endpoints, &storage, &contexts);
     persist_runtime(store, &edges, &findings)?;
     Ok(edges.len() as u64)
 }
@@ -574,17 +574,18 @@ fn resolve_target(
     let mut port_ok = port.is_none();
     if let Some(host) = host.as_deref() {
         for (_, w) in workloads {
-            if !host_matches_workload(host, w) {
+            if w.kind != "Service" || !host_matches_workload(host, w, context) {
                 continue;
             }
-            if let Some(ref p) = port {
-                if workload_has_port(w, p, workloads) {
+            let want_port = port.clone().or_else(|| default_port(location_value));
+            if let Some(ref p) = want_port {
+                if w.ports.iter().any(|have| have == p) {
                     port_ok = true;
                 } else {
                     continue;
                 }
             } else {
-                port_ok = true;
+                continue;
             }
             chart = w.chart.clone();
             image = w.image.clone();
@@ -682,35 +683,41 @@ fn app_repo_for_workload(
     None
 }
 
-fn host_matches_workload(host: &str, w: &WorkloadRecord) -> bool {
+fn host_matches_workload(host: &str, w: &WorkloadRecord, context: &str) -> bool {
     let host = host.to_ascii_lowercase();
-    dns_name_matches(&host, &w.name)
-        || dns_name_matches(&host, &chart_leaf(&w.chart))
-        || (!w.repo_alias.is_empty() && dns_name_matches(&host, &w.repo_alias))
+    dns_name_matches(&host, &w.name, context)
+        || dns_name_matches(&host, &chart_leaf(&w.chart), context)
+        || (!w.repo_alias.is_empty() && dns_name_matches(&host, &w.repo_alias, context))
 }
 
-fn dns_name_matches(host: &str, name: &str) -> bool {
+fn dns_name_matches(host: &str, name: &str, context: &str) -> bool {
     let name = name.to_ascii_lowercase();
     if name.is_empty() {
         return false;
     }
-    host == name
-        || host.starts_with(&format!("{name}."))
-        || host == format!("{name}-service")
-        || host.starts_with(&format!("{name}-service."))
-}
-
-fn workload_has_port(
-    w: &WorkloadRecord,
-    port: &str,
-    workloads: &[(String, WorkloadRecord)],
-) -> bool {
-    if w.ports.iter().any(|p| p == port) {
+    if host == name || host == format!("{name}-service") {
         return true;
     }
-    workloads.iter().any(|(_, other)| {
-        other.chart == w.chart && other.kind == "Service" && other.ports.iter().any(|p| p == port)
-    })
+    if context.is_empty() || context == "source" || context == "template" {
+        return false;
+    }
+    let rest_ok = |rest: &str| {
+        rest == format!("{context}.svc") || rest == format!("{context}.svc.cluster.local")
+    };
+    host.strip_prefix(&format!("{name}.")).is_some_and(rest_ok)
+        || host
+            .strip_prefix(&format!("{name}-service."))
+            .is_some_and(rest_ok)
+}
+
+fn default_port(url: &str) -> Option<String> {
+    if url.starts_with("https://") {
+        Some("443".into())
+    } else if url.starts_with("http://") {
+        Some("80".into())
+    } else {
+        None
+    }
 }
 
 fn paths_match(endpoint: &str, client: &str) -> bool {
@@ -733,6 +740,7 @@ fn normalize_path(path: &str) -> String {
 fn storage_findings(
     edges: &[RuntimeEdgeRecord],
     clients: &[(String, HttpClientRecord)],
+    endpoints: &[(String, HttpEndpointRecord)],
     storage: &[(String, StorageContractRecord)],
     contexts: &[String],
 ) -> Vec<StorageFindingRecord> {
@@ -746,10 +754,29 @@ fn storage_findings(
         }
         let producer = &edge.to_repo;
         let consumer = &edge.from_repo;
+        let endpoint = endpoints.iter().find_map(|(r, ep)| {
+            if r == producer
+                && !ep.in_test
+                && ep.method == edge.method
+                && paths_match(&ep.path_template, &edge.path_template)
+            {
+                Some(ep)
+            } else {
+                None
+            }
+        });
+        let Some(endpoint) = endpoint else {
+            continue;
+        };
         let assets: Vec<&(String, StorageContractRecord)> = storage
             .iter()
             .filter(|(r, s)| {
-                r == producer && !s.in_test && s.kind == "file_url" && s.role != "consumer"
+                r == producer
+                    && !s.in_test
+                    && s.kind == "file_url"
+                    && s.role != "consumer"
+                    && s.file_path == endpoint.file_path
+                    && short_name(&endpoint.handler) == s.name
             })
             .collect();
         if assets.is_empty() {
