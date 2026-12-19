@@ -172,8 +172,27 @@ pub fn prefix_resource(name: &str) -> String {
     format!("code://resource/{name}/")
 }
 
-pub fn storage_id(repo: &str, path: &str, kind: &str, name: &str, line: u32) -> ObjectId {
-    ObjectId::new(format!("code://storage/{repo}/{path}/{kind}/{name}/{line}"))
+pub fn storage_id(
+    repo: &str,
+    path: &str,
+    kind: &str,
+    name: &str,
+    value: &str,
+    line: u32,
+) -> ObjectId {
+    let token = value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    ObjectId::new(format!(
+        "code://storage/{repo}/{path}/{kind}/{name}/{token}/{line}"
+    ))
 }
 
 pub fn prefix_storage(name: &str) -> String {

@@ -137,6 +137,10 @@ fn collect_python_runtime(
             if let Some(fact) = as_uri_fact(node, src, current_fn, in_test_file) {
                 out.storage_facts.push(fact);
             }
+            out.storage_facts
+                .extend(call_facts(node, src, current_fn, in_test_file));
+            out.config_reads
+                .extend(config_use_reads(node, src, current_fn, in_test_file, out));
             out.name_binds
                 .extend(constructor_param_binds(node, src, current_fn, in_test_file));
         }
@@ -144,10 +148,16 @@ fn collect_python_runtime(
             if let Some(read) = settings_assignment(node, src, in_test_file) {
                 out.config_reads.push(read);
             }
+            if let Some(fact) = media_assign_fact(node, src, current_fn, in_test_file) {
+                out.storage_facts.push(fact);
+            }
             if let Some(fact) = path_assignment(node, src, in_test_file) {
                 out.storage_facts.push(fact);
             }
             if let Some(bind) = name_bind_from_assignment(node, src, current_fn, in_test_file) {
+                out.name_binds.push(bind);
+            }
+            if let Some(bind) = getenv_alias_bind(node, src, current_fn, in_test_file) {
                 out.name_binds.push(bind);
             }
         }
@@ -161,6 +171,12 @@ fn collect_python_runtime(
                     if let Some(fact) = media_forward_fact(body, src, &name, in_test_file) {
                         out.storage_facts.push(fact);
                     }
+                    out.config_reads.extend(provider_priority_reads(
+                        body,
+                        src,
+                        &name,
+                        in_test_file,
+                    ));
                     collect_python_runtime(body, src, in_test_file, &name, out);
                 }
                 return;
@@ -804,6 +820,306 @@ fn scan_get_json(node: Node, src: &[u8], has_get: &mut bool, has_json: &mut bool
     for child in node.children(&mut c) {
         scan_get_json(child, src, has_get, has_json);
     }
+}
+
+fn getenv_alias_bind(
+    node: Node,
+    src: &[u8],
+    current_fn: &str,
+    in_test: bool,
+) -> Option<NameBindIr> {
+    let left = node.child_by_field_name("left")?;
+    let name = binding_name(left, src)?;
+    let right = node.child_by_field_name("right")?;
+    let key = if right.kind() == "call" {
+        getenv_read(right, src, in_test).map(|r| r.key)
+    } else if right.kind() == "boolean_operator" {
+        let mut found = None;
+        let mut c = right.walk();
+        for child in right.named_children(&mut c) {
+            if child.kind() == "call" {
+                found = getenv_read(child, src, in_test).map(|r| r.key);
+                if found.is_some() {
+                    break;
+                }
+            }
+        }
+        found
+    } else {
+        None
+    }?;
+    Some(NameBindIr {
+        function: if current_fn.is_empty() {
+            "<module>".into()
+        } else {
+            current_fn.to_string()
+        },
+        name,
+        callee: key,
+        line: node.start_position().row as u32 + 1,
+        in_test,
+    })
+}
+
+fn call_facts(call: Node, src: &[u8], current_fn: &str, in_test: bool) -> Vec<StorageFactIr> {
+    if current_fn.is_empty() {
+        return Vec::new();
+    }
+    let Some(func) = call.child_by_field_name("function") else {
+        return Vec::new();
+    };
+    let callee = match func.kind() {
+        "identifier" => node_text(func, src),
+        "attribute" => {
+            let text = node_text(func, src);
+            text.rsplit('.').next().unwrap_or("").to_string()
+        }
+        _ => return Vec::new(),
+    };
+    if callee.is_empty() || !is_valid_identifier(&callee) {
+        return Vec::new();
+    }
+    let line = call.start_position().row as u32 + 1;
+    let mut out = vec![StorageFactIr {
+        kind: "call".into(),
+        name: current_fn.to_string(),
+        structural_value: callee.clone(),
+        role: "calls".into(),
+        line,
+        in_test,
+    }];
+    if callee == "to_thread" || callee == "run_in_executor" {
+        if let Some(args) = call.child_by_field_name("arguments") {
+            let mut c = args.walk();
+            for child in args.named_children(&mut c) {
+                if child.kind() == "keyword_argument" {
+                    continue;
+                }
+                let ident = match child.kind() {
+                    "identifier" => node_text(child, src),
+                    "attribute" => {
+                        let text = node_text(child, src);
+                        text.rsplit('.').next().unwrap_or("").to_string()
+                    }
+                    _ => continue,
+                };
+                if ident.is_empty() || !is_valid_identifier(&ident) || ident == callee {
+                    continue;
+                }
+                out.push(StorageFactIr {
+                    kind: "call".into(),
+                    name: current_fn.to_string(),
+                    structural_value: ident,
+                    role: "calls".into(),
+                    line,
+                    in_test,
+                });
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn media_assign_fact(
+    node: Node,
+    src: &[u8],
+    current_fn: &str,
+    in_test: bool,
+) -> Option<StorageFactIr> {
+    if current_fn.is_empty() {
+        return None;
+    }
+    let left = node.child_by_field_name("left")?;
+    let text = node_text(left, src);
+    if text != "media_url" && !text.ends_with(".media_url") && !text.contains("[\"media_url\"]") {
+        return None;
+    }
+    Some(StorageFactIr {
+        kind: "file_url".into(),
+        name: current_fn.to_string(),
+        structural_value: "media_url".into(),
+        role: "assigns".into(),
+        line: node.start_position().row as u32 + 1,
+        in_test,
+    })
+}
+
+fn config_use_reads(
+    call: Node,
+    src: &[u8],
+    current_fn: &str,
+    in_test: bool,
+    collected: &RuntimeCollect<'_>,
+) -> Vec<ConfigReadIr> {
+    let Some(args) = call.child_by_field_name("arguments") else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    let mut c = args.walk();
+    for child in args.named_children(&mut c) {
+        let value = if child.kind() == "keyword_argument" {
+            child.child_by_field_name("value")
+        } else {
+            Some(child)
+        };
+        let Some(value) = value else {
+            continue;
+        };
+        match value.kind() {
+            "identifier" => names.push(node_text(value, src)),
+            "attribute" => {
+                let text = node_text(value, src);
+                names.push(text.rsplit('.').next().unwrap_or(&text).to_string());
+            }
+            "boolean_operator" => {
+                let mut w = value.walk();
+                for part in value.named_children(&mut w) {
+                    if part.kind() == "identifier" {
+                        names.push(node_text(part, src));
+                    } else if part.kind() == "attribute" {
+                        let text = node_text(part, src);
+                        names.push(text.rsplit('.').next().unwrap_or(&text).to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for name in names {
+        let key = collected.name_binds.iter().find_map(|b| {
+            let leaf = b.name.rsplit('.').next().unwrap_or(&b.name);
+            if (b.name == name || leaf == name) && is_env_key(&b.callee) {
+                Some(b.callee.clone())
+            } else {
+                None
+            }
+        });
+        let Some(key) = key else {
+            continue;
+        };
+        if !is_env_key(&key) {
+            continue;
+        }
+        out.push(ConfigReadIr {
+            key,
+            kind: "config_use".into(),
+            structural_value: if current_fn.is_empty() {
+                "call".into()
+            } else {
+                current_fn.to_string()
+            },
+            line: call.start_position().row as u32 + 1,
+            in_test,
+        });
+    }
+    out
+}
+
+fn provider_priority_reads(
+    body: Node,
+    src: &[u8],
+    function: &str,
+    in_test: bool,
+) -> Vec<ConfigReadIr> {
+    let mut keys = Vec::new();
+    collect_provider_guards(body, src, &mut keys);
+    if keys.len() < 2 {
+        return Vec::new();
+    }
+    keys.into_iter()
+        .enumerate()
+        .map(|(idx, (key, line))| ConfigReadIr {
+            key,
+            kind: "provider_priority".into(),
+            structural_value: format!("{function}:{idx}"),
+            line,
+            in_test,
+        })
+        .collect()
+}
+
+fn collect_provider_guards(node: Node, src: &[u8], keys: &mut Vec<(String, u32)>) {
+    if node.kind() == "if_statement" {
+        if let Some(cond) = node.child_by_field_name("condition") {
+            if let Some(key) = guard_location_key(cond, src) {
+                if if_returns_constructor(node, src) {
+                    keys.push((key, node.start_position().row as u32 + 1));
+                }
+            }
+        }
+    }
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        collect_provider_guards(child, src, keys);
+    }
+}
+
+fn guard_location_key(node: Node, src: &[u8]) -> Option<String> {
+    match node.kind() {
+        "identifier" => {
+            let name = node_text(node, src);
+            if looks_url_key(&name) {
+                Some(name)
+            } else {
+                None
+            }
+        }
+        "attribute" => {
+            let text = node_text(node, src);
+            let leaf = text.rsplit('.').next().unwrap_or("");
+            if looks_url_key(leaf) {
+                Some(leaf.to_string())
+            } else {
+                None
+            }
+        }
+        _ => {
+            let mut c = node.walk();
+            for child in node.named_children(&mut c) {
+                if let Some(key) = guard_location_key(child, src) {
+                    return Some(key);
+                }
+            }
+            None
+        }
+    }
+}
+
+fn looks_url_key(name: &str) -> bool {
+    is_env_key(name)
+        && (name.ends_with("_URL") || name.ends_with("_HOST") || name.contains("INFERENCE"))
+}
+
+fn if_returns_constructor(node: Node, src: &[u8]) -> bool {
+    let Some(body) = node.child_by_field_name("consequence") else {
+        return false;
+    };
+    body_returns_constructor(body, src)
+}
+
+fn body_returns_constructor(node: Node, src: &[u8]) -> bool {
+    if node.kind() == "return_statement" {
+        if let Some(expr) = node.named_child(0) {
+            if expr.kind() == "call" {
+                if let Some(func) = expr.child_by_field_name("function") {
+                    let name = node_text(func, src);
+                    let leaf = name.rsplit('.').next().unwrap_or(&name);
+                    if leaf.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        if body_returns_constructor(child, src) {
+            return true;
+        }
+    }
+    false
 }
 
 fn call_looks_http_get(call: Node, src: &[u8]) -> bool {

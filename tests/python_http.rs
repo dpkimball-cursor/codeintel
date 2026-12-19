@@ -565,4 +565,43 @@ fn production_url_helpers_constructors_and_as_uri_are_structural() {
         "{:?}",
         poll.storage_facts
     );
+
+    let runner = parse(
+        "video_job_runner.py",
+        "import asyncio\nasync def run_job(state):\n    result = await asyncio.to_thread(generate_wan2_video, state.spec)\n    state.media_url = result[\"media_url\"]\n",
+    );
+    assert!(
+        runner.storage_facts.iter().any(|s| {
+            s.role == "calls" && s.name == "run_job" && s.structural_value == "generate_wan2_video"
+        }),
+        "{:?}",
+        runner.storage_facts
+    );
+
+    let model = parse(
+        "app.py",
+        "import os\n_MODEL_ID = os.getenv(\"SD_MODEL_ID\") or None\ndef generate_panel_endpoint():\n    return GenerationOptions(model_id=_MODEL_ID)\ndef submit_video_job():\n    return run_job(model_id=_MODEL_ID)\n",
+    );
+    let uses: Vec<_> = model
+        .config_reads
+        .iter()
+        .filter(|r| r.key == "SD_MODEL_ID" && r.kind == "config_use")
+        .collect();
+    assert!(uses.len() >= 2, "{:?}", model.config_reads);
+
+    let provider = parse(
+        "provider.py",
+        "def get_animation_provider():\n    if settings.KEEPSAKE_SD_URL:\n        return KeepsakeSDClient(base_url=settings.KEEPSAKE_SD_URL)\n    if settings.KEEPSAKE_MEDIA_URL:\n        return KeepsakeMediaClient(base_url=settings.KEEPSAKE_MEDIA_URL)\n    return DemoAnimationProvider()\n",
+    );
+    let keys: Vec<_> = provider
+        .config_reads
+        .iter()
+        .filter(|r| r.kind == "provider_priority")
+        .map(|r| r.key.as_str())
+        .collect();
+    assert_eq!(
+        keys,
+        vec!["KEEPSAKE_SD_URL", "KEEPSAKE_MEDIA_URL"],
+        "{keys:?}"
+    );
 }

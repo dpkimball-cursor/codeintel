@@ -53,6 +53,7 @@ pub fn link_runtime(store: &BinderStore) -> Result<u64> {
         }
     }
 
+    apply_provider_priority(&mut edges, &bindings, &workloads, &repos);
     let findings = storage_findings(&edges, &clients, &endpoints, &storage, &contexts);
     persist_runtime(store, &edges, &findings)?;
     Ok(edges.len() as u64)
@@ -960,23 +961,53 @@ fn storage_findings(
                     && handler == s.name
             })
             .collect();
+        let forwarder = storage.iter().find(|(r, s)| {
+            r == producer
+                && !s.in_test
+                && s.role == "forwarder"
+                && s.name == handler
+                && s.file_path == endpoint.file_path
+        });
         if assets.is_empty() {
-            let forwards = storage.iter().any(|(r, s)| {
-                r == producer
-                    && !s.in_test
-                    && s.role == "forwarder"
-                    && s.name == handler
-                    && s.file_path == endpoint.file_path
-            });
-            if forwards {
-                assets.extend(as_uri_producers(producer, storage));
+            if let Some((_, fwd)) = forwarder {
+                assets.extend(reachable_as_uri(producer, &handler, storage));
                 if assets.is_empty() {
-                    for next in edges {
-                        if next.from_repo == *producer && !next.to_repo.is_empty() {
-                            assets.extend(as_uri_producers(&next.to_repo, storage));
+                    for (cr, client) in clients {
+                        if cr != producer || client.in_test || short_name(&client.caller) != handler
+                        {
+                            continue;
+                        }
+                        for next in edges {
+                            if next.from_repo == *producer
+                                && next.evidence_path == client.file_path
+                                && next.evidence_line == client.line
+                                && next.context == edge.context
+                                && !next.to_repo.is_empty()
+                                && next.to_repo != *producer
+                            {
+                                let down_handler = endpoints.iter().find_map(|(r, ep)| {
+                                    if r == &next.to_repo
+                                        && !ep.in_test
+                                        && ep.method == next.method
+                                        && paths_match(&ep.path_template, &next.path_template)
+                                    {
+                                        Some(short_name(&ep.handler))
+                                    } else {
+                                        None
+                                    }
+                                });
+                                if let Some(down_handler) = down_handler {
+                                    assets.extend(reachable_as_uri(
+                                        &next.to_repo,
+                                        &down_handler,
+                                        storage,
+                                    ));
+                                }
+                            }
                         }
                     }
                 }
+                let _ = fwd;
             }
         }
         if assets.is_empty() {
@@ -1019,6 +1050,14 @@ fn storage_findings(
                         .map(|(_, c)| c.sha.clone())
                         .unwrap_or_else(|| edge.evidence_sha.clone()),
                     asset: s.structural_value.clone(),
+                    forwarder_repo: producer.clone(),
+                    forwarder_path: forwarder
+                        .map(|(_, f)| f.file_path.clone())
+                        .unwrap_or_else(|| endpoint.file_path.clone()),
+                    forwarder_line: forwarder.map(|(_, f)| f.line).unwrap_or(endpoint.line),
+                    forwarder_sha: forwarder
+                        .map(|(_, f)| f.sha.clone())
+                        .unwrap_or_else(|| endpoint.sha.clone()),
                 });
             }
         }
@@ -1049,10 +1088,40 @@ fn storage_findings(
     out
 }
 
-fn as_uri_producers<'a>(
+fn reachable_as_uri<'a>(
     repo: &str,
+    start: &str,
     storage: &'a [(String, StorageContractRecord)],
 ) -> Vec<&'a (String, StorageContractRecord)> {
+    let mut seen = HashSet::new();
+    let mut queue = vec![start.to_string()];
+    let forwarded_field = storage.iter().find_map(|(r, s)| {
+        if r == repo && !s.in_test && s.role == "forwarder" && s.name == start {
+            Some(s.structural_value.clone())
+        } else {
+            None
+        }
+    });
+    if let Some(field) = forwarded_field {
+        for (r, s) in storage {
+            if r == repo && !s.in_test && s.role == "assigns" && s.structural_value == field {
+                queue.push(s.name.clone());
+            }
+        }
+    }
+    let mut i = 0;
+    while i < queue.len() && queue.len() < 64 {
+        let current = queue[i].clone();
+        i += 1;
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        for (r, s) in storage {
+            if r == repo && !s.in_test && s.role == "calls" && s.name == current {
+                queue.push(s.structural_value.clone());
+            }
+        }
+    }
     storage
         .iter()
         .filter(|(r, s)| {
@@ -1061,6 +1130,7 @@ fn as_uri_producers<'a>(
                 && s.kind == "file_url"
                 && s.role == "producer"
                 && s.structural_value == "file://"
+                && seen.contains(&s.name)
         })
         .collect()
 }
@@ -1240,6 +1310,18 @@ pub struct RuntimeServiceNode {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+pub struct ProviderSelection {
+    pub repo: String,
+    pub function: String,
+    pub context: String,
+    pub priority: Vec<String>,
+    pub selected: String,
+    pub file_path: String,
+    pub line: u32,
+    pub sha: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct UnresolvedClient {
     pub repo: String,
     pub file_path: String,
@@ -1268,6 +1350,7 @@ pub struct RuntimeQuery {
     pub unresolved_clients: Vec<UnresolvedClient>,
     pub incompatible_contracts: Vec<StorageFindingRecord>,
     pub disconnected_stubs: Vec<DisconnectedStub>,
+    pub provider_selection: Vec<ProviderSelection>,
     pub configuration_contexts: Vec<String>,
     pub indexed_shas: Vec<RepoFreshness>,
     pub freshness: Vec<RepoFreshness>,
@@ -1296,11 +1379,22 @@ pub fn query_runtime(store: &BinderStore, required: &[String]) -> Result<Runtime
     let mut clients = Vec::new();
     let mut contexts = BTreeSet::new();
     let mut stubs = Vec::new();
+    let mut provider_rows: Vec<(String, ConfigBindingRecord)> = Vec::new();
+    let mut all_bindings: Vec<(String, ConfigBindingRecord)> = Vec::new();
+    let mut all_workloads: Vec<(String, WorkloadRecord)> = Vec::new();
     for repo in &repos {
         let resources = load_resources(store, repo)?;
         let bindings = load_bindings(store, repo)?;
+        all_bindings.extend(bindings.iter().map(|(_, b)| (repo.clone(), b.clone())));
+        provider_rows.extend(
+            bindings
+                .iter()
+                .filter(|(_, b)| b.kind == "provider_priority")
+                .map(|(_, b)| (repo.clone(), b.clone())),
+        );
         let storage = load_storage(store, repo)?;
         let workloads = load_workloads(store, repo)?;
+        all_workloads.extend(workloads.iter().cloned());
         for (_, workload) in &workloads {
             for context in service_contexts(workload, &bindings, &resources, &storage) {
                 contexts.insert(context.clone());
@@ -1434,12 +1528,171 @@ pub fn query_runtime(store: &BinderStore, required: &[String]) -> Result<Runtime
         unresolved_clients,
         incompatible_contracts: findings,
         disconnected_stubs: stubs,
+        provider_selection: provider_selection_rows(
+            &provider_rows,
+            &all_bindings,
+            &all_workloads,
+            &repos,
+            &contexts,
+        ),
         configuration_contexts: contexts.into_iter().collect(),
         indexed_shas: status.freshness.clone(),
         freshness: status.freshness,
         missing_required_repos: status.missing_required_repos,
         primary_source: "bindb",
         source_files_opened: 0,
+    })
+}
+
+fn provider_selection_rows(
+    rows: &[(String, ConfigBindingRecord)],
+    bindings: &[(String, ConfigBindingRecord)],
+    workloads: &[(String, WorkloadRecord)],
+    repos: &[String],
+    contexts: &BTreeSet<String>,
+) -> Vec<ProviderSelection> {
+    type PriorityItem = (u32, String, u32, String);
+    type PriorityGroup = (String, String, String, Vec<PriorityItem>);
+    let mut grouped: Vec<PriorityGroup> = Vec::new();
+    for (repo, row) in rows {
+        let function = row
+            .structural_value
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        if let Some(existing) = grouped
+            .iter_mut()
+            .find(|(r, f, p, _)| r == repo && f == &function && p == &row.file_path)
+        {
+            existing.3.push((
+                row.structural_value
+                    .rsplit(':')
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0),
+                row.key.clone(),
+                row.line,
+                row.sha.clone(),
+            ));
+        } else {
+            grouped.push((
+                repo.clone(),
+                function,
+                row.file_path.clone(),
+                vec![(
+                    row.structural_value
+                        .rsplit(':')
+                        .next()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0),
+                    row.key.clone(),
+                    row.line,
+                    row.sha.clone(),
+                )],
+            ));
+        }
+    }
+    let mut out = Vec::new();
+    for (repo, function, file_path, mut items) in grouped {
+        items.sort_by_key(|i| i.0);
+        let priority: Vec<String> = items.iter().map(|i| i.1.clone()).collect();
+        let line = items.first().map(|i| i.2).unwrap_or(0);
+        let sha = items.first().map(|i| i.3.clone()).unwrap_or_default();
+        let charts = caller_charts(&repo, workloads, repos);
+        for context in contexts {
+            let selected = priority
+                .iter()
+                .find(|key| key_bound_in_context(key, context, &charts, bindings))
+                .cloned()
+                .unwrap_or_else(|| "demo".into());
+            out.push(ProviderSelection {
+                repo: repo.clone(),
+                function: function.clone(),
+                context: context.clone(),
+                priority: priority.clone(),
+                selected,
+                file_path: file_path.clone(),
+                line,
+                sha: sha.clone(),
+            });
+        }
+    }
+    out
+}
+
+fn apply_provider_priority(
+    edges: &mut [RuntimeEdgeRecord],
+    bindings: &[(String, ConfigBindingRecord)],
+    workloads: &[(String, WorkloadRecord)],
+    repos: &[String],
+) {
+    let mut priorities: Vec<(String, Vec<String>)> = Vec::new();
+    for (repo, binding) in bindings {
+        if binding.kind != "provider_priority" {
+            continue;
+        }
+        if let Some((_, keys)) = priorities.iter_mut().find(|(r, _)| r == repo) {
+            if !keys.iter().any(|k| k == &binding.key) {
+                keys.push(binding.key.clone());
+            }
+        } else {
+            priorities.push((repo.clone(), vec![binding.key.clone()]));
+        }
+    }
+    for (repo, keys) in &mut priorities {
+        let mut ordered: Vec<(u32, String)> = bindings
+            .iter()
+            .filter(|(r, b)| r == repo && b.kind == "provider_priority")
+            .map(|(_, b)| {
+                (
+                    b.structural_value
+                        .rsplit(':')
+                        .next()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0),
+                    b.key.clone(),
+                )
+            })
+            .collect();
+        ordered.sort_by_key(|i| i.0);
+        *keys = ordered.into_iter().map(|i| i.1).collect();
+        keys.dedup();
+    }
+    for edge in edges.iter_mut() {
+        let Some((_, keys)) = priorities.iter().find(|(r, _)| r == &edge.from_repo) else {
+            continue;
+        };
+        if !keys.iter().any(|k| k == &edge.location_key) {
+            continue;
+        }
+        let charts = caller_charts(&edge.from_repo, workloads, repos);
+        let selected = keys
+            .iter()
+            .find(|key| key_bound_in_context(key, &edge.context, &charts, bindings))
+            .cloned()
+            .unwrap_or_else(|| "demo".into());
+        if selected != edge.location_key && edge.confidence == "verified_static" {
+            edge.confidence = "inferred_candidate".into();
+        }
+    }
+}
+
+fn key_bound_in_context(
+    key: &str,
+    context: &str,
+    charts: &[String],
+    bindings: &[(String, ConfigBindingRecord)],
+) -> bool {
+    if context == "source" || charts.is_empty() {
+        return false;
+    }
+    bindings.iter().any(|(_, b)| {
+        b.kind == "helm_value"
+            && charts.iter().any(|c| c == &b.chart)
+            && (b.context == context || b.context == "default")
+            && (b.key == key || helm_key_matches(&b.key, key))
+            && is_bound_url(&b.structural_value)
     })
 }
 

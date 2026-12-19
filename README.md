@@ -34,6 +34,12 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
+The pinned four-repo golden corpus is opt-in. Default `cargo test --locked` does not require those checkouts. Invoke it explicitly; a missing pinned object fails coverage:
+
+```bash
+CODEINTEL_GOLDEN_CORPUS=1 cargo test --locked --test golden_corpus -- --nocapture --test-threads=1
+```
+
 `make b` is the local DPK build entrypoint. The commands above are the public build.
 
 **Public binaries:** tag `v*` → [`codeintel-releases`](https://github.com/dpkimball/codeintel-releases). See [`docs/specs/private-source-public-binary.md`](docs/specs/private-source-public-binary.md).

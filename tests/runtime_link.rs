@@ -972,7 +972,12 @@ fn as_uri_forwarded_by_poll_handler_is_incompatible() {
     let consumer = tempfile::tempdir().unwrap();
     fs::write(
         producer.path().join("pipeline.py"),
-        "def generate(clip_path):\n    return {\"media_url\": clip_path.as_uri()}\n",
+        "def generate(clip_path):\n    return {\"media_url\": clip_path.as_uri()}\ndef unrelated(clip_path):\n    return clip_path.as_uri()\n",
+    )
+    .unwrap();
+    fs::write(
+        producer.path().join("runner.py"),
+        "import asyncio\nfrom pipeline import generate\nasync def run_job(state, clip_path):\n    result = await asyncio.to_thread(generate, clip_path)\n    state.media_url = result[\"media_url\"]\n",
     )
     .unwrap();
     fs::write(
@@ -996,7 +1001,256 @@ fn as_uri_forwarded_by_poll_handler_is_incompatible() {
                 && f.consumer_repo == "foreman"
                 && f.producer_path == "pipeline.py"
                 && f.kind == "incompatible_cross_container"
+                && f.producer_line > 0
+                && !f.producer_sha.is_empty()
+                && !f.forwarder_path.is_empty()
+                && !f.consumer_sha.is_empty()
         }),
         "{findings:?}"
+    );
+    assert!(
+        findings.iter().all(|f| f.producer_line != 3),
+        "unrelated as_uri writer must not be attached: {findings:?}"
+    );
+}
+
+#[test]
+fn gateway_forwards_only_the_matched_downstream_poll() {
+    let store = tempfile::tempdir().unwrap();
+    let producer = tempfile::tempdir().unwrap();
+    let gateway = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let consumer = tempfile::tempdir().unwrap();
+    fs::write(
+        producer.path().join("pipeline.py"),
+        "def generate(clip_path):\n    return {\"media_url\": clip_path.as_uri()}\n",
+    )
+    .unwrap();
+    fs::write(
+        producer.path().join("runner.py"),
+        "import asyncio\nfrom pipeline import generate\nasync def run_job(state, clip_path):\n    result = await asyncio.to_thread(generate, clip_path)\n    state.media_url = result[\"media_url\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        producer.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get(\"/v1/video/jobs/{job_id}\")\ndef poll():\n    return {\"media_url\": state.media_url}\n",
+    )
+    .unwrap();
+    fs::write(
+        other.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get(\"/health\")\ndef health():\n    return {\"ok\": True}\n",
+    )
+    .unwrap();
+    fs::write(
+        other.path().join("pipeline.py"),
+        "def generate(clip_path):\n    return {\"media_url\": clip_path.as_uri()}\n",
+    )
+    .unwrap();
+    fs::write(
+        gateway.path().join("app.py"),
+        "from fastapi import FastAPI\nimport httpx\napp = FastAPI()\n@app.get(\"/jobs/{job_id}\")\ndef get_job_status(job_id):\n    resp = httpx.get(f\"http://image-sd/v1/video/jobs/{job_id}\")\n    data = resp.json()\n    return data\n",
+    )
+    .unwrap();
+    fs::write(
+        consumer.path().join("client.py"),
+        "import httpx\ndef poll(job_id):\n    return httpx.get(f\"http://gateway/jobs/{job_id}\")\n",
+    )
+    .unwrap();
+    init_commit(producer.path());
+    init_commit(gateway.path());
+    init_commit(other.path());
+    init_commit(consumer.path());
+    index_repo(store.path(), producer.path(), "image-sd");
+    index_repo(store.path(), gateway.path(), "keepsake-media");
+    index_repo(store.path(), other.path(), "other");
+    index_repo(store.path(), consumer.path(), "foreman");
+    let findings = load_findings(store.path());
+    assert!(
+        findings.iter().any(|f| {
+            f.producer_repo == "image-sd"
+                && f.consumer_repo == "foreman"
+                && f.producer_path == "pipeline.py"
+                && f.forwarder_repo == "keepsake-media"
+        }),
+        "{findings:?}"
+    );
+    assert!(
+        findings.iter().all(|f| f.producer_repo != "other"),
+        "unrelated downstream API must not supply as_uri: {findings:?}"
+    );
+}
+
+#[test]
+fn provider_selection_uses_caller_chart_priority() {
+    let store = tempfile::tempdir().unwrap();
+    let caller = tempfile::tempdir().unwrap();
+    let infra = tempfile::tempdir().unwrap();
+    fs::write(
+        caller.path().join("provider.py"),
+        "def get_animation_provider():\n    if settings.DIRECT_URL:\n        return DirectClient(base_url=settings.DIRECT_URL)\n    if settings.GATEWAY_URL:\n        return GatewayClient(base_url=settings.GATEWAY_URL)\n    return DemoProvider()\n",
+    )
+    .unwrap();
+    write_caller_chart(
+        infra.path(),
+        "caller",
+        "DIRECT_URL",
+        "directUrl",
+        &[("dev", "http://direct.dev.svc.cluster.local:8000")],
+    );
+    let deploy = infra.path().join("charts/caller/templates/deployment.yaml");
+    let mut text = fs::read_to_string(&deploy).unwrap();
+    text.push_str(
+        "            - name: GATEWAY_URL\n              value: {{ .Values.gatewayUrl }}\n",
+    );
+    fs::write(&deploy, text).unwrap();
+    fs::write(
+        infra.path().join("charts/caller/values-dev.yaml"),
+        "directUrl: \"http://direct.dev.svc.cluster.local:8000\"\ngatewayUrl: \"http://gateway.dev.svc.cluster.local:8002\"\n",
+    )
+    .unwrap();
+    write_caller_chart(
+        infra.path(),
+        "other",
+        "DIRECT_URL",
+        "directUrl",
+        &[("dev", "http://other.dev.svc.cluster.local:8000")],
+    );
+    init_commit(caller.path());
+    init_commit(infra.path());
+    index_repo(store.path(), caller.path(), "caller");
+    index_repo(store.path(), infra.path(), "infra");
+    let db = open_store(store.path()).unwrap();
+    let runtime = codeintel::runtime::query_runtime(&db, &[]).unwrap();
+    db.close().unwrap();
+    assert!(
+        runtime
+            .provider_selection
+            .iter()
+            .any(|p| { p.repo == "caller" && p.context == "dev" && p.selected == "DIRECT_URL" }),
+        "both URLs set on the caller chart: direct must win: {:?}",
+        runtime.provider_selection
+    );
+    assert!(
+        runtime
+            .provider_selection
+            .iter()
+            .all(|p| !(p.repo == "caller" && p.selected == "GATEWAY_URL")),
+        "gateway must stay inactive when the direct URL is set: {:?}",
+        runtime.provider_selection
+    );
+
+    let store_demo = tempfile::tempdir().unwrap();
+    let caller_demo = tempfile::tempdir().unwrap();
+    let infra_demo = tempfile::tempdir().unwrap();
+    fs::write(
+        caller_demo.path().join("provider.py"),
+        "def get_animation_provider():\n    if settings.DIRECT_URL:\n        return DirectClient(base_url=settings.DIRECT_URL)\n    if settings.GATEWAY_URL:\n        return GatewayClient(base_url=settings.GATEWAY_URL)\n    return DemoProvider()\n",
+    )
+    .unwrap();
+    write_caller_chart(infra_demo.path(), "caller", "OTHER_FLAG", "otherFlag", &[]);
+    write_caller_chart(
+        infra_demo.path(),
+        "other",
+        "DIRECT_URL",
+        "directUrl",
+        &[("dev", "http://other.dev.svc.cluster.local:8000")],
+    );
+    init_commit(caller_demo.path());
+    init_commit(infra_demo.path());
+    index_repo(store_demo.path(), caller_demo.path(), "caller");
+    index_repo(store_demo.path(), infra_demo.path(), "infra");
+    let db = open_store(store_demo.path()).unwrap();
+    let runtime_demo = codeintel::runtime::query_runtime(&db, &[]).unwrap();
+    db.close().unwrap();
+    assert!(
+        runtime_demo
+            .provider_selection
+            .iter()
+            .any(|p| { p.repo == "caller" && p.selected == "demo" }),
+        "another chart binding DIRECT_URL must not select the caller provider: {:?}",
+        runtime_demo.provider_selection
+    );
+
+    let store_both = tempfile::tempdir().unwrap();
+    let caller_both = tempfile::tempdir().unwrap();
+    let direct = tempfile::tempdir().unwrap();
+    let gateway = tempfile::tempdir().unwrap();
+    let infra_both = tempfile::tempdir().unwrap();
+    fs::write(
+        caller_both.path().join("provider.py"),
+        "def get_animation_provider():\n    if settings.DIRECT_URL:\n        return DirectClient(base_url=settings.DIRECT_URL)\n    if settings.GATEWAY_URL:\n        return GatewayClient(base_url=settings.GATEWAY_URL)\n    return DemoProvider()\n",
+    )
+    .unwrap();
+    fs::write(
+        caller_both.path().join("config.py"),
+        "import os\nDIRECT_URL: str = os.getenv(\"DIRECT_URL\", \"\")\nGATEWAY_URL: str = os.getenv(\"GATEWAY_URL\", \"\")\n",
+    )
+    .unwrap();
+    fs::write(
+        caller_both.path().join("direct.py"),
+        "import httpx\ndef submit():\n    return httpx.post(f\"{DIRECT_URL}/v1/video/jobs\")\n",
+    )
+    .unwrap();
+    fs::write(
+        caller_both.path().join("gateway.py"),
+        "import httpx\ndef submit():\n    return httpx.post(f\"{GATEWAY_URL}/jobs\")\n",
+    )
+    .unwrap();
+    fs::write(
+        direct.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/v1/video/jobs\")\ndef submit():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        gateway.path().join("app.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.post(\"/jobs\")\ndef submit():\n    pass\n",
+    )
+    .unwrap();
+    write_caller_chart(
+        infra_both.path(),
+        "caller",
+        "DIRECT_URL",
+        "directUrl",
+        &[("dev", "http://direct.dev.svc.cluster.local:8000")],
+    );
+    let deploy = infra_both
+        .path()
+        .join("charts/caller/templates/deployment.yaml");
+    let mut text = fs::read_to_string(&deploy).unwrap();
+    text.push_str(
+        "            - name: GATEWAY_URL\n              value: {{ .Values.gatewayUrl }}\n",
+    );
+    fs::write(&deploy, text).unwrap();
+    fs::write(
+        infra_both.path().join("charts/caller/values-dev.yaml"),
+        "directUrl: \"http://direct.dev.svc.cluster.local:8000\"\ngatewayUrl: \"http://gateway.dev.svc.cluster.local:8002\"\n",
+    )
+    .unwrap();
+    write_service(infra_both.path(), "direct", "direct", 8000);
+    write_service(infra_both.path(), "gateway", "gateway", 8002);
+    init_commit(caller_both.path());
+    init_commit(direct.path());
+    init_commit(gateway.path());
+    init_commit(infra_both.path());
+    index_repo(store_both.path(), caller_both.path(), "caller");
+    index_repo(store_both.path(), direct.path(), "direct");
+    index_repo(store_both.path(), gateway.path(), "gateway");
+    index_repo(store_both.path(), infra_both.path(), "infra");
+    let edges = load_edges(store_both.path());
+    assert!(
+        edges.iter().any(|e| {
+            e.from_repo == "caller"
+                && e.location_key == "DIRECT_URL"
+                && e.confidence == "verified_static"
+        }),
+        "{edges:?}"
+    );
+    assert!(
+        edges.iter().all(|e| {
+            !(e.from_repo == "caller"
+                && e.location_key == "GATEWAY_URL"
+                && e.confidence == "verified_static")
+        }),
+        "inactive gateway must not be verified when direct URL wins: {edges:?}"
     );
 }

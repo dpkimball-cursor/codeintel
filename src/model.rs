@@ -296,6 +296,14 @@ pub struct StorageFindingRecord {
     pub consumer_sha: String,
     #[serde(default)]
     pub asset: String,
+    #[serde(default)]
+    pub forwarder_repo: String,
+    #[serde(default)]
+    pub forwarder_path: String,
+    #[serde(default)]
+    pub forwarder_line: u32,
+    #[serde(default)]
+    pub forwarder_sha: String,
 }
 
 /// Indexed disconnected execution path with no outbound provider call.

@@ -220,7 +220,7 @@ pub fn index_into(store: &BinderStore, requested: &Path, name: &str) -> Result<I
     put_json(
         &mut schema_tx,
         crate::ids::runtime_schema_id(name),
-        &serde_json::json!({"schema": "runtime-v5", "sha": head.sha}),
+        &serde_json::json!({"schema": "runtime-v7", "sha": head.sha}),
         Some(provenance.clone()),
     )?;
     store.commit_buffered(schema_tx, ACTOR, format!("runtime schema {name}"))?;
@@ -888,7 +888,14 @@ fn persist_runtime_facts(
     for mut rec in storage {
         rec.sha = sha.to_string();
         rec.file_path = path.to_string();
-        let id = storage_id(name, path, &rec.kind, &rec.name, rec.line);
+        let id = storage_id(
+            name,
+            path,
+            &rec.kind,
+            &rec.name,
+            &rec.structural_value,
+            rec.line,
+        );
         put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
         add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
     }
@@ -1108,7 +1115,7 @@ fn runtime_schema_state(store: &BinderStore, name: &str) -> Result<RuntimeSchema
     let Ok(marker) = decode::<serde_json::Value>(&v) else {
         return Ok(RuntimeSchema::Outdated);
     };
-    if marker.get("schema").and_then(|s| s.as_str()) != Some("runtime-v5") {
+    if marker.get("schema").and_then(|s| s.as_str()) != Some("runtime-v7") {
         return Ok(RuntimeSchema::Outdated);
     }
     let Some(sha) = marker.get("sha").and_then(|s| s.as_str()) else {
@@ -1385,19 +1392,30 @@ pub fn open_store(path: &Path) -> Result<BinderStore> {
 /// bindb exclusive flock can still read as held for a brief window after close
 /// when another thread in the same process reopens a different store, or when
 /// the same store is reopened immediately. Retry a bounded number of times.
+fn store_is_locked(err: &bindb::StoreError) -> bool {
+    let msg = err.to_string().to_ascii_lowercase();
+    msg.contains("locked")
+        || msg.contains("wouldblock")
+        || msg.contains("resource temporarily unavailable")
+}
+
 fn open_binder(path: &Path) -> Result<BinderStore> {
     let mut delay_ms = 5u64;
+    let mut last_locked = None;
     for attempt in 0..12 {
         match BinderStore::open(path) {
             Ok(store) => return Ok(store),
-            Err(bindb::StoreError::StoreLocked) if attempt + 1 < 12 => {
+            Err(e) if store_is_locked(&e) && attempt + 1 < 12 => {
+                last_locked = Some(e);
                 std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                 delay_ms = (delay_ms * 2).min(40);
             }
             Err(e) => return Err(e.into()),
         }
     }
-    Err(CodeintelError::Store(bindb::StoreError::StoreLocked))
+    Err(last_locked
+        .map(CodeintelError::from)
+        .unwrap_or_else(|| CodeintelError::Store(bindb::StoreError::Closed)))
 }
 
 pub fn decode_obj<T: serde::de::DeserializeOwned>(v: &bindb::BinderObjectVersion) -> Result<T> {

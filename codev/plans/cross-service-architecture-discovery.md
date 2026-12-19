@@ -200,17 +200,17 @@ SQL/gRPC confirmed edges, System map UI rewrite, live cluster, PR creation.
 |-------|--------|
 | Branch | `feature/cross-service-architecture-discovery` |
 | PR | pending |
-| Status | I-6 submitted for review |
+| Status | I-6 round 1 fixes submitted for review |
 | Deploy | not started |
 
 ### I-6 evidence commands
 
 ```bash
 cd codeintel
-cargo test --offline --test golden_corpus -- --nocapture --test-threads=1
-cargo test --offline
-cargo clippy --offline --all-targets -- -D warnings
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
 cargo fmt -- --check
+CODEINTEL_GOLDEN_CORPUS=1 cargo test --locked --test golden_corpus -- --nocapture --test-threads=1
 ```
 
-`tests/golden_corpus.rs` checks out the four pinned SHAs into detached worktrees, indexes them, and asserts required results 1–11. Controlled Foreman overlays are separate stores. A missing pinned object fails coverage. Original-corpus Foreman `KEEPSAKE_*` links stay unverified.
+`tests/golden_corpus.rs` checks out the four pinned SHAs into detached worktrees, indexes them, and asserts required results 1–11. Controlled Foreman overlays are separate stores. A missing pinned object fails coverage. Original-corpus Foreman `KEEPSAKE_*` links stay unverified. Default `cargo test --locked` skips the corpus unless `CODEINTEL_GOLDEN_CORPUS=1`. `Cargo.lock` stays on bindb 0.1.2 to match CI pin `40730ea18571f2e1ba8cc9e9c7be635a33351a37`.

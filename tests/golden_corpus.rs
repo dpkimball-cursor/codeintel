@@ -208,8 +208,15 @@ fn index_four(store: &Path, corpus: &Corpus, infra: &Path) {
     index_repo(store, infra, "dpk-infra");
 }
 
+fn golden_opt_in() -> bool {
+    std::env::var("CODEINTEL_GOLDEN_CORPUS").ok().as_deref() == Some("1")
+}
+
 #[test]
 fn golden_corpus_required_results_and_overlays() {
+    if !golden_opt_in() {
+        return;
+    }
     let corpus = checkout_corpus();
     let store = tempfile::tempdir().unwrap();
     index_four(store.path(), &corpus, &corpus.infra);
@@ -355,26 +362,37 @@ fn golden_corpus_required_results_and_overlays() {
         runtime.edges
     );
 
-    // Result 5: SD_MODEL_ID feeds image and video.
+    // Result 5: SD_MODEL_ID feeds image and video through two distinct call sites.
     let model = arch.plan("SD_MODEL_ID").unwrap();
     assert_eq!(model.source_files_opened, 0);
+    let model_uses: Vec<_> = model
+        .runtime_evidence
+        .bindings
+        .iter()
+        .filter(|b| {
+            b.key == "SD_MODEL_ID" && b.kind == "config_use" && b.file_path.ends_with("app.py")
+        })
+        .collect();
+    let mut model_lines: Vec<u32> = model_uses.iter().map(|b| b.line).collect();
+    model_lines.sort();
+    model_lines.dedup();
     assert!(
-        model
-            .runtime_evidence
-            .bindings
-            .iter()
-            .any(|b| b.key == "SD_MODEL_ID" || b.key == "sdModelId"),
-        "{:?}",
-        model.runtime_evidence
+        model_lines.len() >= 2,
+        "need distinct image and video SD_MODEL_ID call sites: {:?}",
+        model.runtime_evidence.bindings
     );
     assert!(
-        model
-            .runtime_evidence
-            .bindings
+        model_uses.iter().any(|b| {
+            b.structural_value == "generate_panel_endpoint"
+                || b.structural_value == "_parse_options"
+        }),
+        "image SD_MODEL_ID flow missing: {model_uses:?}"
+    );
+    assert!(
+        model_uses
             .iter()
-            .any(|b| b.file_path.contains("app.py") || b.key == "SD_MODEL_ID"),
-        "{:?}",
-        model.runtime_evidence
+            .any(|b| b.structural_value == "submit_video_job"),
+        "video SD_MODEL_ID flow missing: {model_uses:?}"
     );
 
     // Result 6: file:// / as_uri transfer is a finding; test literal is not a producer.
@@ -384,6 +402,12 @@ fn golden_corpus_required_results_and_overlays() {
                 && (f.consumer_repo == "keepsake-media" || f.consumer_repo == "foreman")
                 && f.producer_path.contains("wan2_pipeline.py")
                 && f.kind == "incompatible_cross_container"
+                && !f.producer_sha.is_empty()
+                && f.producer_line > 0
+                && !f.forwarder_path.is_empty()
+                && f.forwarder_line > 0
+                && !f.consumer_path.is_empty()
+                && f.consumer_line > 0
         }),
         "file:// finding missing: {:?}",
         runtime.incompatible_contracts
@@ -396,14 +420,22 @@ fn golden_corpus_required_results_and_overlays() {
         runtime.incompatible_contracts
     );
 
-    // Result 7: demo/stub is not a confirmed HTTP provider.
+    // Result 7: original corpus has neither Foreman URL, so demo is selected.
+    assert!(
+        runtime
+            .provider_selection
+            .iter()
+            .any(|p| { p.repo == "foreman" && p.priority.len() >= 2 && p.selected == "demo" }),
+        "demo selection missing: {:?}",
+        runtime.provider_selection
+    );
     assert!(
         runtime.edges.iter().all(|e| {
-            !(e.confidence == "verified_static"
-                && e.evidence_path.ends_with("provider.py")
-                && (e.to_repo == "keepsake-media" || e.to_repo == "image-sd"))
+            !(e.from_repo == "foreman"
+                && e.confidence == "verified_static"
+                && (e.location_key == "KEEPSAKE_SD_URL" || e.location_key == "KEEPSAKE_MEDIA_URL"))
         }),
-        "demo provider must not confirm HTTP: {:?}",
+        "demo/unbound Foreman URLs must not confirm HTTP: {:?}",
         runtime.edges
     );
 
@@ -493,7 +525,52 @@ fn golden_corpus_required_results_and_overlays() {
         "SD overlay must not confirm gateway: {:?}",
         runtime_sd.edges
     );
+    assert!(
+        runtime_sd.provider_selection.iter().any(|p| {
+            p.repo == "foreman"
+                && p.selected == "KEEPSAKE_SD_URL"
+                && (p.context == "dev" || p.context == "qa")
+        }),
+        "SD overlay must select the direct provider: {:?}",
+        runtime_sd.provider_selection
+    );
     arch_sd.close().unwrap();
+
+    let overlay_both = tempfile::tempdir().unwrap();
+    overlay_foreman(&corpus.infra, overlay_both.path(), true, true);
+    let store_both = tempfile::tempdir().unwrap();
+    index_four(store_both.path(), &corpus, overlay_both.path());
+    let arch_both = Architecture::open(store_both.path()).unwrap();
+    let runtime_both = arch_both.runtime(&[]).unwrap();
+    assert!(
+        runtime_both.provider_selection.iter().any(|p| {
+            p.repo == "foreman"
+                && p.selected == "KEEPSAKE_SD_URL"
+                && (p.context == "dev" || p.context == "qa")
+        }),
+        "both URLs set: direct must win: {:?}",
+        runtime_both.provider_selection
+    );
+    assert!(
+        runtime_both.edges.iter().any(|e| {
+            e.from_repo == "foreman"
+                && e.to_repo == "image-sd"
+                && e.location_key == "KEEPSAKE_SD_URL"
+                && e.confidence == "verified_static"
+        }),
+        "{:?}",
+        runtime_both.edges
+    );
+    assert!(
+        runtime_both.edges.iter().all(|e| {
+            !(e.from_repo == "foreman"
+                && e.location_key == "KEEPSAKE_MEDIA_URL"
+                && e.confidence == "verified_static")
+        }),
+        "gateway must stay inactive when direct URL is set: {:?}",
+        runtime_both.edges
+    );
+    arch_both.close().unwrap();
 
     let overlay_media = tempfile::tempdir().unwrap();
     overlay_foreman(&corpus.infra, overlay_media.path(), false, true);
@@ -512,11 +589,23 @@ fn golden_corpus_required_results_and_overlays() {
         "controlled media overlay: {:?}",
         runtime_media.edges
     );
+    assert!(
+        runtime_media.provider_selection.iter().any(|p| {
+            p.repo == "foreman"
+                && p.selected == "KEEPSAKE_MEDIA_URL"
+                && (p.context == "dev" || p.context == "qa")
+        }),
+        "media overlay must select the gateway provider: {:?}",
+        runtime_media.provider_selection
+    );
     arch_media.close().unwrap();
 }
 
 #[test]
 fn missing_pinned_sha_fails_coverage() {
+    if !golden_opt_in() {
+        return;
+    }
     let root = workspace_root().join("foreman");
     require_sha(&root, FOREMAN_SHA);
     let missing = "0000000000000000000000000000000000000000";
