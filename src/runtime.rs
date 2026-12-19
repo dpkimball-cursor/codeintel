@@ -946,3 +946,62 @@ fn persist_runtime(
     }
     Ok(())
 }
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RepoFreshness {
+    pub repo: String,
+    pub indexed_sha: Option<String>,
+    pub checkout_sha: Option<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RuntimeIndexStatus {
+    pub missing_required_repos: Vec<String>,
+    pub freshness: Vec<RepoFreshness>,
+}
+
+/// Report missing required repos and checkout freshness without opening source files
+/// beyond Git HEAD of recorded repo roots.
+pub fn runtime_index_status(
+    store: &BinderStore,
+    required: &[String],
+) -> Result<RuntimeIndexStatus> {
+    let indexed = list_repos(store)?;
+    let mut missing_required_repos: Vec<String> = required
+        .iter()
+        .filter(|r| !indexed.iter().any(|n| n == *r))
+        .cloned()
+        .collect();
+    missing_required_repos.sort();
+    let mut freshness = Vec::new();
+    for repo in &indexed {
+        let rec = store
+            .get(&crate::ids::repo_id(repo))?
+            .and_then(|v| decode_obj::<RepoRecord>(&v).ok());
+        let indexed_sha = store
+            .get(&crate::ids::sync_id(repo))?
+            .and_then(|v| decode_obj::<crate::model::SyncBookmark>(&v).ok())
+            .map(|b| b.sha);
+        let checkout_sha = rec.as_ref().and_then(|r| {
+            crate::git_sync::head(std::path::Path::new(&r.root))
+                .ok()
+                .map(|h| h.sha)
+        });
+        let status = match (&indexed_sha, &checkout_sha) {
+            (Some(i), Some(c)) if i == c => "fresh",
+            (Some(_), Some(_)) => "stale",
+            _ => "freshness_unknown",
+        };
+        freshness.push(RepoFreshness {
+            repo: repo.clone(),
+            indexed_sha,
+            checkout_sha,
+            status: status.into(),
+        });
+    }
+    Ok(RuntimeIndexStatus {
+        missing_required_repos,
+        freshness,
+    })
+}

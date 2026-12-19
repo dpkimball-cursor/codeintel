@@ -52,6 +52,11 @@ pub fn sync_id(name: &str) -> ObjectId {
     ObjectId::new(format!("code://sync/{name}"))
 }
 
+/// Marks that runtime extract facts for this feature have been written.
+pub fn runtime_schema_id(name: &str) -> ObjectId {
+    ObjectId::new(format!("code://runtime-schema/{name}"))
+}
+
 pub fn edge_id(rel: &str, from: &ObjectId, to: &ObjectId) -> EdgeId {
     let mut hasher = Sha256::new();
     hasher.update(rel.as_bytes());

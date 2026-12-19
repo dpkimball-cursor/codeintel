@@ -79,26 +79,32 @@ pub fn index_into(store: &BinderStore, requested: &Path, name: &str) -> Result<I
     let tree = git_sync::ls_tree_scoped(&scope, &head.sha)?;
     let bookmark = load_bookmark(store, name)?;
 
-    if let Some(prev) = &bookmark {
-        if prev.sha == head.sha {
-            return Ok(IndexStats {
-                name: name.to_string(),
-                sha: head.sha,
-                branch: head.branch,
-                skipped: true,
-                files_seen: tree.len() as u64,
-                files_indexed: 0,
-                skipped_unchanged: tree.len() as u64,
-                symbol_count: prev.symbol_count,
-                source_bytes: prev.source_bytes,
-                model_bytes: prev.model_bytes,
-                duration_ms: started.elapsed().as_millis() as u64,
-                store_bytes: 0,
-            });
-        }
+    let schema_present = store.get(&crate::ids::runtime_schema_id(name))?.is_some();
+    let same_sha = bookmark.as_ref().is_some_and(|prev| prev.sha == head.sha);
+    if same_sha && schema_present {
+        crate::federation::link_cross_repo(store)?;
+        crate::runtime::link_runtime(store)?;
+        let prev = bookmark.as_ref().unwrap();
+        return Ok(IndexStats {
+            name: name.to_string(),
+            sha: head.sha,
+            branch: head.branch,
+            skipped: true,
+            files_seen: tree.len() as u64,
+            files_indexed: 0,
+            skipped_unchanged: tree.len() as u64,
+            symbol_count: prev.symbol_count,
+            source_bytes: prev.source_bytes,
+            model_bytes: prev.model_bytes,
+            duration_ms: started.elapsed().as_millis() as u64,
+            store_bytes: 0,
+        });
     }
 
-    let old_tree = if let Some(prev) = &bookmark {
+    let backfill = same_sha && !schema_present;
+    let old_tree = if backfill {
+        Vec::new()
+    } else if let Some(prev) = &bookmark {
         git_sync::ls_tree_scoped(&scope, &prev.sha).unwrap_or_default()
     } else {
         Vec::new()
@@ -178,6 +184,14 @@ pub fn index_into(store: &BinderStore, requested: &Path, name: &str) -> Result<I
     stamp_commit_catalog(store, name, &head, &tree, &ws, &provenance)?;
     crate::federation::link_cross_repo(store)?;
     crate::runtime::link_runtime(store)?;
+    let mut schema_tx = Transaction::new();
+    put_json(
+        &mut schema_tx,
+        crate::ids::runtime_schema_id(name),
+        &serde_json::json!({"schema": "runtime-v1", "sha": head.sha}),
+        Some(provenance.clone()),
+    )?;
+    store.commit_buffered(schema_tx, ACTOR, format!("runtime schema {name}"))?;
 
     Ok(IndexStats {
         name: name.to_string(),
