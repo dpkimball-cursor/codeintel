@@ -223,6 +223,34 @@ pub struct StorageContractRecord {
     pub sha: String,
 }
 
+/// Cross-repo runtime hop with confidence and evidence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeEdgeRecord {
+    pub from_repo: String,
+    pub to_repo: String,
+    pub method: String,
+    pub path_template: String,
+    pub location_key: String,
+    pub location_value: String,
+    pub confidence: String,
+    pub context: String,
+    pub alias_chart: String,
+    pub alias_image: String,
+    pub evidence_path: String,
+    pub evidence_line: u32,
+    pub evidence_sha: String,
+}
+
+/// Storage contract finding, including incompatible cross-container transfers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageFindingRecord {
+    pub producer_repo: String,
+    pub consumer_repo: String,
+    pub kind: String,
+    pub detail: String,
+    pub context: String,
+}
+
 /// Function that returns a path template for helper-generated client URLs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PathHelperRecord {

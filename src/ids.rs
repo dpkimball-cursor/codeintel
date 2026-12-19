@@ -17,6 +17,8 @@ pub const REL_IN_REPO: &str = "IN_REPO";
 pub const REL_PARENT_OF: &str = "PARENT_OF";
 /// Written from issue_id → file_id when a commit subject references #NNN.
 pub const REL_RESOLVES: &str = "RESOLVES";
+/// Runtime HTTP hop. Distinct from crate `DEPENDS_ON`.
+pub const REL_RUNTIME_HTTP: &str = "RUNTIME_HTTP";
 
 pub fn repo_id(name: &str) -> ObjectId {
     ObjectId::new(format!("code://repo/{name}"))
@@ -181,6 +183,33 @@ pub fn path_helper_id(repo: &str, path: &str, function: &str, route: &str, line:
 
 pub fn prefix_path_helper(name: &str) -> String {
     format!("code://path-helper/{name}/")
+}
+
+pub fn runtime_edge_id(
+    from_repo: &str,
+    path: &str,
+    line: u32,
+    context: &str,
+    to_repo: &str,
+    route: &str,
+) -> ObjectId {
+    ObjectId::new(format!(
+        "code://runtime/{from_repo}/{path}/{line}/{context}/{to_repo}/{route}"
+    ))
+}
+
+pub fn prefix_runtime() -> String {
+    "code://runtime/".into()
+}
+
+pub fn storage_finding_id(producer_repo: &str, consumer_repo: &str, context: &str) -> ObjectId {
+    ObjectId::new(format!(
+        "code://storage-finding/{producer_repo}/{consumer_repo}/{context}"
+    ))
+}
+
+pub fn prefix_storage_finding() -> String {
+    "code://storage-finding/".into()
 }
 
 pub fn prefix_commit(name: &str) -> String {

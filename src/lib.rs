@@ -24,6 +24,7 @@ pub mod query;
 pub mod question_bank;
 pub mod redact;
 pub mod report;
+pub mod runtime;
 pub mod rust_parser;
 pub mod skills;
 pub mod storage_extract;

@@ -176,6 +176,7 @@ pub fn index_into(store: &BinderStore, requested: &Path, name: &str) -> Result<I
     store.flush()?;
     stamp_commit_catalog(store, name, &head, &tree, &ws, &provenance)?;
     crate::federation::link_cross_repo(store)?;
+    crate::runtime::link_runtime(store)?;
 
     Ok(IndexStats {
         name: name.to_string(),
