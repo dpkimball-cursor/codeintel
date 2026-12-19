@@ -80,6 +80,11 @@ fn same_sha_backfill_restores_missing_runtime_facts() {
     let store = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
     write_server(repo.path(), "/jobs");
+    fs::write(
+        repo.path().join("gone.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get(\"/gone\")\ndef gone():\n    pass\n",
+    )
+    .unwrap();
     init_commit(repo.path());
     index_repo(store.path(), repo.path(), "svc-a");
     assert!(!endpoints(store.path(), "svc-a").is_empty());
@@ -95,21 +100,83 @@ fn same_sha_backfill_restores_missing_runtime_facts() {
     db.close().unwrap();
     assert!(endpoints(store.path(), "svc-a").is_empty());
 
+    fs::write(repo.path().join("README.md"), "unrelated\n").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-m", "unrelated"]);
+    fs::remove_file(repo.path().join("gone.py")).unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-m", "drop gone"]);
+
     let stats = index_repo(store.path(), repo.path(), "svc-a");
     assert!(!stats.skipped, "{stats:?}");
-    assert!(!endpoints(store.path(), "svc-a").is_empty());
+    let eps = endpoints(store.path(), "svc-a");
+    assert!(eps.iter().any(|e| e.path_template == "/jobs"), "{eps:?}");
+    assert!(eps.iter().all(|e| e.path_template != "/gone"), "{eps:?}");
+    let sha = git_sha(repo.path());
+    assert!(eps.iter().all(|e| e.sha == sha), "{eps:?}");
+    let again = index_repo(store.path(), repo.path(), "svc-a");
+    assert!(again.skipped, "{again:?}");
 }
 
 #[test]
-fn second_same_sha_index_is_noop() {
+fn unrelated_commit_stamps_unchanged_runtime_evidence_sha() {
     let store = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
     write_server(repo.path(), "/jobs");
     init_commit(repo.path());
     index_repo(store.path(), repo.path(), "svc-a");
+    let before = endpoints(store.path(), "svc-a");
+    assert!(!before.is_empty());
+
+    fs::write(repo.path().join("README.md"), "unrelated\n").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-m", "unrelated"]);
     let stats = index_repo(store.path(), repo.path(), "svc-a");
+    assert!(!stats.skipped, "{stats:?}");
+    assert!(stats.files_indexed <= 1, "{stats:?}");
+    let sha = git_sha(repo.path());
+    let eps = endpoints(store.path(), "svc-a");
+    assert!(eps.iter().any(|e| e.path_template == "/jobs"), "{eps:?}");
+    assert!(eps.iter().all(|e| e.sha == sha), "{eps:?}");
+}
+
+fn git_sha(dir: &Path) -> String {
+    let out = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn second_same_sha_index_is_noop() {
+    let store = tempfile::tempdir().unwrap();
+    let server = tempfile::tempdir().unwrap();
+    let caller = tempfile::tempdir().unwrap();
+    write_server(server.path(), "/jobs");
+    write_client(caller.path(), "/jobs");
+    init_commit(server.path());
+    init_commit(caller.path());
+    index_repo(store.path(), server.path(), "svc-a");
+    index_repo(store.path(), caller.path(), "caller");
+    assert!(
+        !edges(store.path()).is_empty(),
+        "noop fixture needs a nonempty runtime graph"
+    );
+    let db = open_store(store.path()).unwrap();
+    let before = db.head().unwrap();
+    db.close().unwrap();
+    let stats = index_repo(store.path(), caller.path(), "caller");
     assert!(stats.skipped, "{stats:?}");
     assert_eq!(stats.files_indexed, 0);
+    let db = open_store(store.path()).unwrap();
+    let after = db.head().unwrap();
+    db.close().unwrap();
+    assert_eq!(
+        before, after,
+        "clean same-SHA skip must not rewrite the graph"
+    );
 }
 
 #[test]

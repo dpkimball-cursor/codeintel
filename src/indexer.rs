@@ -79,11 +79,10 @@ pub fn index_into(store: &BinderStore, requested: &Path, name: &str) -> Result<I
     let tree = git_sync::ls_tree_scoped(&scope, &head.sha)?;
     let bookmark = load_bookmark(store, name)?;
 
-    let schema_present = store.get(&crate::ids::runtime_schema_id(name))?.is_some();
+    let schema = runtime_schema_state(store, name)?;
     let same_sha = bookmark.as_ref().is_some_and(|prev| prev.sha == head.sha);
-    if same_sha && schema_present {
-        crate::federation::link_cross_repo(store)?;
-        crate::runtime::link_runtime(store)?;
+    let schema_ready_for_head = matches!(&schema, RuntimeSchema::Ready { sha } if sha == &head.sha);
+    if same_sha && schema_ready_for_head {
         let prev = bookmark.as_ref().unwrap();
         return Ok(IndexStats {
             name: name.to_string(),
@@ -101,15 +100,37 @@ pub fn index_into(store: &BinderStore, requested: &Path, name: &str) -> Result<I
         });
     }
 
-    let backfill = same_sha && !schema_present;
-    let old_tree = if backfill {
-        Vec::new()
-    } else if let Some(prev) = &bookmark {
+    let backfill = bookmark.is_some()
+        && match &schema {
+            RuntimeSchema::Missing | RuntimeSchema::Outdated => true,
+            RuntimeSchema::Ready { sha } if same_sha && sha != &head.sha => true,
+            RuntimeSchema::Ready { sha }
+                if bookmark.as_ref().is_some_and(|prev| prev.sha != *sha) =>
+            {
+                true
+            }
+            RuntimeSchema::Ready { .. } => false,
+        };
+    let old_tree = if let Some(prev) = &bookmark {
         git_sync::ls_tree_scoped(&scope, &prev.sha).unwrap_or_default()
     } else {
         Vec::new()
     };
-    let deltas = git_sync::diff_trees(&old_tree, &tree);
+    let mut deltas = git_sync::diff_trees(&old_tree, &tree);
+    if backfill {
+        let touched: std::collections::HashSet<String> = deltas
+            .iter()
+            .map(|d| match d {
+                FileDelta::Added(f) | FileDelta::Modified(f) => f.path.clone(),
+                FileDelta::Deleted { path } => path.clone(),
+            })
+            .collect();
+        for file in &tree {
+            if !touched.contains(&file.path) {
+                deltas.push(FileDelta::Modified(file.clone()));
+            }
+        }
+    }
     let ws = scan_workspace(requested)?;
     let provenance = git_provenance(&head);
 
@@ -153,6 +174,16 @@ pub fn index_into(store: &BinderStore, requested: &Path, name: &str) -> Result<I
             .filter(|d| !matches!(d, FileDelta::Deleted { .. }))
             .count() as u64,
     );
+    if !backfill && bookmark.as_ref().is_some_and(|prev| prev.sha != head.sha) {
+        let rewritten: std::collections::HashSet<String> = deltas
+            .iter()
+            .filter_map(|d| match d {
+                FileDelta::Added(f) | FileDelta::Modified(f) => Some(f.path.clone()),
+                FileDelta::Deleted { .. } => None,
+            })
+            .collect();
+        stamp_unchanged_runtime_sha(store, name, &head.sha, &rewritten, &provenance)?;
+    }
 
     index_crates(store, name, &ws, &provenance)?;
     resolve_relationships(store, name, &parsed, &provenance)?;
@@ -1039,6 +1070,168 @@ fn stamp_commit_catalog(
     )?;
     store.commit_buffered(tx, ACTOR, format!("catalog {}", head.sha))?;
     store.flush()?;
+    Ok(())
+}
+
+enum RuntimeSchema {
+    Missing,
+    Outdated,
+    Ready { sha: String },
+}
+
+fn runtime_schema_state(store: &BinderStore, name: &str) -> Result<RuntimeSchema> {
+    let Some(v) = store.get(&crate::ids::runtime_schema_id(name))? else {
+        return Ok(RuntimeSchema::Missing);
+    };
+    let Ok(marker) = decode::<serde_json::Value>(&v) else {
+        return Ok(RuntimeSchema::Outdated);
+    };
+    if marker.get("schema").and_then(|s| s.as_str()) != Some("runtime-v1") {
+        return Ok(RuntimeSchema::Outdated);
+    }
+    let Some(sha) = marker.get("sha").and_then(|s| s.as_str()) else {
+        return Ok(RuntimeSchema::Outdated);
+    };
+    Ok(RuntimeSchema::Ready {
+        sha: sha.to_string(),
+    })
+}
+
+fn stamp_unchanged_runtime_sha(
+    store: &BinderStore,
+    name: &str,
+    sha: &str,
+    rewritten: &std::collections::HashSet<String>,
+    provenance: &Provenance,
+) -> Result<()> {
+    let mut tx = Transaction::new();
+    stamp_sha_records::<HttpEndpointRecord>(
+        store,
+        &crate::ids::prefix_http_ep(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<HttpClientRecord>(
+        store,
+        &crate::ids::prefix_http_cl(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<ConfigBindingRecord>(
+        store,
+        &crate::ids::prefix_cfgbind(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<WorkloadRecord>(
+        store,
+        &crate::ids::prefix_workload(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<ResourceRecord>(
+        store,
+        &crate::ids::prefix_resource(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<StorageContractRecord>(
+        store,
+        &crate::ids::prefix_storage(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<PathHelperRecord>(
+        store,
+        &crate::ids::prefix_path_helper(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<LocationHelperRecord>(
+        store,
+        &crate::ids::prefix_location_helper(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<NameBindRecord>(
+        store,
+        &crate::ids::prefix_name_bind(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    if !tx.is_empty() {
+        store.commit_buffered(tx, ACTOR, format!("stamp runtime sha {name}"))?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stamp_sha_records<T: serde::de::DeserializeOwned + serde::Serialize>(
+    store: &BinderStore,
+    prefix: &str,
+    sha: &str,
+    rewritten: &std::collections::HashSet<String>,
+    provenance: &Provenance,
+    tx: &mut Transaction,
+    file_path: impl Fn(&T) -> &str,
+    set_sha: impl Fn(&mut T, &str),
+    get_sha: impl Fn(&T) -> &str,
+) -> Result<()> {
+    for v in store.list(prefix)? {
+        let Ok(mut rec) = decode::<T>(&v) else {
+            continue;
+        };
+        if rewritten.contains(file_path(&rec)) || get_sha(&rec) == sha {
+            continue;
+        }
+        set_sha(&mut rec, sha);
+        put_json(tx, v.object_id.clone(), &rec, Some(provenance.clone()))?;
+    }
     Ok(())
 }
 
