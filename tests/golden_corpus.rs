@@ -1,4 +1,6 @@
 use codeintel::indexer::{index, IndexOptions};
+use codeintel::parser::LanguageParser;
+use codeintel::python_parser::PythonParser;
 use codeintel::Architecture;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -212,12 +214,51 @@ fn golden_opt_in() -> bool {
     std::env::var("CODEINTEL_GOLDEN_CORPUS").ok().as_deref() == Some("1")
 }
 
+fn assert_pinned_narrated_stubs(foreman: &Path) {
+    let routes = foreman.join("backend/app/api/routes/narrated_poems.py");
+    let worker = foreman.join("backend/app/workers/narrated_poems_worker.py");
+    assert!(routes.is_file(), "missing {}", routes.display());
+    assert!(worker.is_file(), "missing {}", worker.display());
+    let route_ir = PythonParser {
+        module_path: "app.api.routes.narrated_poems".into(),
+        crate_name: "foreman".into(),
+    }
+    .parse(
+        "backend/app/api/routes/narrated_poems.py",
+        &fs::read_to_string(&routes).unwrap(),
+    );
+    let worker_ir = PythonParser {
+        module_path: "app.workers.narrated_poems_worker".into(),
+        crate_name: "foreman".into(),
+    }
+    .parse(
+        "backend/app/workers/narrated_poems_worker.py",
+        &fs::read_to_string(&worker).unwrap(),
+    );
+    assert!(
+        route_ir.disconnected_stubs.is_empty(),
+        "{:?}",
+        route_ir.disconnected_stubs
+    );
+    let names: Vec<_> = worker_ir
+        .disconnected_stubs
+        .iter()
+        .map(|s| s.function.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["app.workers.narrated_poems_worker._run_stub_operation"],
+        "{names:?}"
+    );
+}
+
 #[test]
 fn golden_corpus_required_results_and_overlays() {
     if !golden_opt_in() {
         return;
     }
     let corpus = checkout_corpus();
+    assert_pinned_narrated_stubs(&corpus.foreman);
     let store = tempfile::tempdir().unwrap();
     index_four(store.path(), &corpus, &corpus.infra);
 

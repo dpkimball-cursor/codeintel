@@ -431,44 +431,17 @@ fn persist_omits_unsupported_literal_from_ids_and_payloads() {
 }
 
 #[test]
-fn narrated_poem_sources_mark_only_unimplemented_stub() {
-    let routes = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../foreman/backend/app/api/routes/narrated_poems.py");
-    let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../foreman/backend/app/workers/narrated_poems_worker.py");
-    assert!(routes.is_file(), "missing {}", routes.display());
-    assert!(worker.is_file(), "missing {}", worker.display());
-    let route_ir = PythonParser {
-        module_path: "app.api.routes.narrated_poems".into(),
-        crate_name: "foreman".into(),
-    }
-    .parse(
-        "backend/app/api/routes/narrated_poems.py",
-        &fs::read_to_string(&routes).unwrap(),
+fn production_worker_error_handling_is_not_a_disconnected_stub() {
+    let worker = parse(
+        "worker.py",
+        "def execute_render_mix(job):\n    if job is None:\n        raise ValueError(\"missing\")\n    try:\n        return render(job)\n    except Exception:\n        fail_job(job)\n        return None\n\ndef run_placeholder_operation():\n    error = \"stub_not_implemented\"\n    return fail_job(error)\n",
     );
-    let worker_ir = PythonParser {
-        module_path: "app.workers.narrated_poems_worker".into(),
-        crate_name: "foreman".into(),
-    }
-    .parse(
-        "backend/app/workers/narrated_poems_worker.py",
-        &fs::read_to_string(&worker).unwrap(),
-    );
-    assert!(
-        route_ir.disconnected_stubs.is_empty(),
-        "{:?}",
-        route_ir.disconnected_stubs
-    );
-    let names: Vec<_> = worker_ir
+    let names: Vec<_> = worker
         .disconnected_stubs
         .iter()
         .map(|s| s.function.as_str())
         .collect();
-    assert_eq!(
-        names,
-        vec!["app.workers.narrated_poems_worker._run_stub_operation"],
-        "{names:?}"
-    );
+    assert_eq!(names, vec!["app.run_placeholder_operation"], "{names:?}");
 }
 
 #[test]
