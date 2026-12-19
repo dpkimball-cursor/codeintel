@@ -33,3 +33,11 @@ Apply the spec's no-secret rule from the first extraction phase, before any seri
 **PASS** · #67. All 18 python_http tests passed. My independent parser probe now omits the database read, preserves the middle parameter, resolves keyword and request-style calls, and drops the synthetic private literal and query tail. Real Foreman clients produced both video submit/poll pairs and the storyboard route. The image-sd and gateway apps yielded six and four endpoints respectively.
 
 Proceed to I-2. Carry forward the observed gateway POST/GET/DELETE unknown paths at keepsake_media/app.py lines 125, 184 and 218. I-2/I-3 must connect the helper-generated paths to configuration and router.py before golden acceptance, without storing raw expressions.
+
+## I-2 round 1 · b36f35e
+
+**REQUEST CHANGES** · #67. All 13 runtime_extract tests passed. An independent compiled probe exposed three issues.
+
+1. **Blocking · Unsafe persistence.** In charts/tools/values.yaml config.auth: opaque_marker and config.note: arbitrary_marker both became structural_value verbatim. storage_extract stores whole lines containing file://. Persist only validated structural values needed for matching. Exclude arbitrary text, comments, credentials and unsupported structures. A safe s3.keyPrefix: assets/ was redacted just because it contains “key”. Add end-to-end absence tests with synthetic credential markers.
+2. **P1 · Hardcoded application conclusions.** helm_value_env_name maps a bucket in an unrelated tools chart to FOREMAN_S3_BUCKET. repo_alias assigns foreman to foreman-prestart by substring. Derive propagation from indexed template env name and .Values references scoped to the chart. Use evidence-backed image/repository mappings or explicit data-driven aliases with provenance. Test unrelated charts and renamed services. Do not bake corpus answers into production code.
+3. **P1 · Infrastructure evidence.** A single multi-document manifest with two containers and a Service yielded only the first Deployment image. Preserve distinct documents, container identity and associated ports/mounts so sidecars do not inherit one another's contracts. Include a regression fixture and ensure stored IDs distinguish these records. Keep I-3 blocked.
