@@ -34,6 +34,12 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
+The pinned four-repo golden corpus is opt-in. Default `cargo test --locked` does not require those checkouts. Invoke it explicitly; a missing pinned object fails coverage:
+
+```bash
+CODEINTEL_GOLDEN_CORPUS=1 cargo test --locked --test golden_corpus -- --nocapture --test-threads=1
+```
+
 `make b` is the local DPK build entrypoint. The commands above are the public build.
 
 **Public binaries:** tag `v*` → [`codeintel-releases`](https://github.com/dpkimball/codeintel-releases). See [`docs/specs/private-source-public-binary.md`](docs/specs/private-source-public-binary.md).
@@ -57,7 +63,11 @@ cargo run --release -- doctrine --store ./store --name my-repo
 cargo run --release -- doctrine --store ./store --name my-repo --profile binder
 cargo run --release -- architecture --store ./store summary
 cargo run --release -- architecture --store ./store plan --request "change src/lib.rs"
+cargo run --release -- architecture --store ./store runtime --required my-repo
 ```
+
+Runtime discovery reads HTTP, config, Helm, and storage facts from bindb. After installing a new binary, reindex every participating repository into the same store. Build against the sibling bindb revision recorded in `Cargo.lock`. A `demo` provider selection means the static fallback when URL settings are unknown; it is not live cluster state.
+
 
 Binder Desktop / multi-repo federation examples (operator overlay — not required defaults):
 

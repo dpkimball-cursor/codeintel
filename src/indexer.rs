@@ -1,19 +1,28 @@
 use crate::cargo_graph::{rust_module_path, scan_workspace, WorkspaceGraph};
-use crate::config_keys::{extract_dpk_toml, extract_env_manifest, is_dpk_toml, is_env_manifest};
+use crate::config_keys::{
+    extract_dpk_toml, extract_env_manifest, extract_helm_template_bindings,
+    extract_helm_value_bindings, is_dpk_toml, is_env_manifest,
+};
 use crate::error::{CodeintelError, Result};
 use crate::git_sync::{self, FileDelta, GitHead, TrackedFile};
 use crate::ids::{
-    config_id, crate_id, doc_id, edge_id, file_id, module_id, repo_id, symbol_id, sync_id, ACTOR,
-    NAMESPACE, REL_AT_COMMIT, REL_CALLS, REL_CONTAINS, REL_DEFINED_IN, REL_DEPENDS_ON,
-    REL_IMPLEMENTS, REL_IMPORTS, REL_IN_REPO, REL_PARENT_OF, REL_REFERENCES,
+    config_binding_id, config_id, crate_id, doc_id, edge_id, file_id, http_client_id,
+    http_endpoint_id, location_helper_id, module_id, name_bind_id, path_helper_id, repo_id,
+    resource_id, storage_id, stub_id, symbol_id, sync_id, workload_id, ACTOR, NAMESPACE,
+    REL_AT_COMMIT, REL_CALLS, REL_CONTAINS, REL_DEFINED_IN, REL_DEPENDS_ON, REL_IMPLEMENTS,
+    REL_IMPORTS, REL_IN_REPO, REL_PARENT_OF, REL_REFERENCES,
 };
+use crate::infra_extract::{extract_resources, extract_workloads};
 use crate::model::{
-    CommitRecord, CrateRecord, DocRecord, FileRecord, ModuleRecord, RepoRecord, SymbolRecord,
-    SyncBookmark,
+    CommitRecord, ConfigBindingRecord, CrateRecord, DocRecord, FileRecord, HttpClientRecord,
+    HttpEndpointRecord, LocationHelperRecord, ModuleRecord, NameBindRecord, PathHelperRecord,
+    RepoRecord, ResourceRecord, StorageContractRecord, StubRecord, SymbolRecord, SyncBookmark,
+    WorkloadRecord,
 };
 use crate::parser::{detect_language, FileIr, LanguageParser};
 use crate::python_parser::{python_module_path, PythonParser};
 use crate::rust_parser::RustParser;
+use crate::storage_extract::extract_helm_storage;
 use crate::ts_parser::{ts_module_path, TypeScriptParser};
 use bindb::{BinderStore, ObjectId, Provenance, ProvenanceSource, Transaction};
 use std::collections::HashMap;
@@ -56,7 +65,7 @@ pub fn index(opts: IndexOptions) -> Result<IndexStats> {
             .unwrap_or_else(|| "repo".into())
     });
     std::fs::create_dir_all(&opts.store_path)?;
-    let store = BinderStore::open(&opts.store_path)?;
+    let store = open_binder(&opts.store_path)?;
     store.register_namespace(NAMESPACE, ACTOR)?;
     let mut stats = index_into(&store, &opts.repo_root, &name)?;
     stats.store_bytes = dir_size(&opts.store_path)?;
@@ -71,31 +80,58 @@ pub fn index_into(store: &BinderStore, requested: &Path, name: &str) -> Result<I
     let tree = git_sync::ls_tree_scoped(&scope, &head.sha)?;
     let bookmark = load_bookmark(store, name)?;
 
-    if let Some(prev) = &bookmark {
-        if prev.sha == head.sha {
-            return Ok(IndexStats {
-                name: name.to_string(),
-                sha: head.sha,
-                branch: head.branch,
-                skipped: true,
-                files_seen: tree.len() as u64,
-                files_indexed: 0,
-                skipped_unchanged: tree.len() as u64,
-                symbol_count: prev.symbol_count,
-                source_bytes: prev.source_bytes,
-                model_bytes: prev.model_bytes,
-                duration_ms: started.elapsed().as_millis() as u64,
-                store_bytes: 0,
-            });
-        }
+    let schema = runtime_schema_state(store, name)?;
+    let same_sha = bookmark.as_ref().is_some_and(|prev| prev.sha == head.sha);
+    let schema_ready_for_head = matches!(&schema, RuntimeSchema::Ready { sha } if sha == &head.sha);
+    if same_sha && schema_ready_for_head {
+        let prev = bookmark.as_ref().unwrap();
+        return Ok(IndexStats {
+            name: name.to_string(),
+            sha: head.sha,
+            branch: head.branch,
+            skipped: true,
+            files_seen: tree.len() as u64,
+            files_indexed: 0,
+            skipped_unchanged: tree.len() as u64,
+            symbol_count: prev.symbol_count,
+            source_bytes: prev.source_bytes,
+            model_bytes: prev.model_bytes,
+            duration_ms: started.elapsed().as_millis() as u64,
+            store_bytes: 0,
+        });
     }
 
+    let backfill = bookmark.is_some()
+        && match &schema {
+            RuntimeSchema::Missing | RuntimeSchema::Outdated => true,
+            RuntimeSchema::Ready { sha } if same_sha && sha != &head.sha => true,
+            RuntimeSchema::Ready { sha }
+                if bookmark.as_ref().is_some_and(|prev| prev.sha != *sha) =>
+            {
+                true
+            }
+            RuntimeSchema::Ready { .. } => false,
+        };
     let old_tree = if let Some(prev) = &bookmark {
         git_sync::ls_tree_scoped(&scope, &prev.sha).unwrap_or_default()
     } else {
         Vec::new()
     };
-    let deltas = git_sync::diff_trees(&old_tree, &tree);
+    let mut deltas = git_sync::diff_trees(&old_tree, &tree);
+    if backfill {
+        let touched: std::collections::HashSet<String> = deltas
+            .iter()
+            .map(|d| match d {
+                FileDelta::Added(f) | FileDelta::Modified(f) => f.path.clone(),
+                FileDelta::Deleted { path } => path.clone(),
+            })
+            .collect();
+        for file in &tree {
+            if !touched.contains(&file.path) {
+                deltas.push(FileDelta::Modified(file.clone()));
+            }
+        }
+    }
     let ws = scan_workspace(requested)?;
     let provenance = git_provenance(&head);
 
@@ -139,6 +175,16 @@ pub fn index_into(store: &BinderStore, requested: &Path, name: &str) -> Result<I
             .filter(|d| !matches!(d, FileDelta::Deleted { .. }))
             .count() as u64,
     );
+    if !backfill && bookmark.as_ref().is_some_and(|prev| prev.sha != head.sha) {
+        let rewritten: std::collections::HashSet<String> = deltas
+            .iter()
+            .filter_map(|d| match d {
+                FileDelta::Added(f) | FileDelta::Modified(f) => Some(f.path.clone()),
+                FileDelta::Deleted { .. } => None,
+            })
+            .collect();
+        stamp_unchanged_runtime_sha(store, name, &head.sha, &rewritten, &provenance)?;
+    }
 
     index_crates(store, name, &ws, &provenance)?;
     resolve_relationships(store, name, &parsed, &provenance)?;
@@ -169,6 +215,15 @@ pub fn index_into(store: &BinderStore, requested: &Path, name: &str) -> Result<I
     store.flush()?;
     stamp_commit_catalog(store, name, &head, &tree, &ws, &provenance)?;
     crate::federation::link_cross_repo(store)?;
+    crate::runtime::link_runtime(store)?;
+    let mut schema_tx = Transaction::new();
+    put_json(
+        &mut schema_tx,
+        crate::ids::runtime_schema_id(name),
+        &serde_json::json!({"schema": "runtime-v7", "sha": head.sha}),
+        Some(provenance.clone()),
+    )?;
+    store.commit_buffered(schema_tx, ACTOR, format!("runtime schema {name}"))?;
 
     Ok(IndexStats {
         name: name.to_string(),
@@ -322,6 +377,53 @@ fn index_one_file(ctx: &IndexFileCtx<'_>) -> Result<Option<(FileIr, usize)>> {
                 add_edge(&mut tx, &mut edge_ids, REL_CONTAINS, &fid, &cid, provenance);
             }
         }
+    }
+
+    for ep in &ir.http_endpoints {
+        let eid = http_endpoint_id(name, &file.path, &ep.method, &ep.path_template, ep.line);
+        let rec = HttpEndpointRecord {
+            file_path: file.path.clone(),
+            method: ep.method.clone(),
+            path_template: ep.path_template.clone(),
+            handler: ep.handler.clone(),
+            line: ep.line,
+            in_test: ep.in_test,
+            sha: head.sha.clone(),
+        };
+        put_json(&mut tx, eid.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(&mut tx, &mut edge_ids, REL_CONTAINS, &fid, &eid, provenance);
+    }
+    for cl in &ir.http_clients {
+        let cid = http_client_id(name, &file.path, cl.line, cl.col, &cl.method);
+        let rec = HttpClientRecord {
+            file_path: file.path.clone(),
+            method: cl.method.clone(),
+            url_expr: cl.url_expr.clone(),
+            path_template: cl.path_template.clone(),
+            library: cl.library.clone(),
+            caller: cl.caller.clone(),
+            line: cl.line,
+            col: cl.col,
+            in_test: cl.in_test,
+            job_role: cl.job_role.clone(),
+            sha: head.sha.clone(),
+        };
+        put_json(&mut tx, cid.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(&mut tx, &mut edge_ids, REL_CONTAINS, &fid, &cid, provenance);
+    }
+
+    if let Ok(text) = std::str::from_utf8(&bytes) {
+        persist_runtime_facts(
+            &mut tx,
+            &mut edge_ids,
+            &fid,
+            name,
+            &file.path,
+            text,
+            &ir,
+            &head.sha,
+            provenance,
+        )?;
     }
 
     for sym in &ir.symbols {
@@ -688,12 +790,232 @@ fn tombstone_file(
             }
         }
     }
+    for v in store.list(&crate::ids::prefix_http_ep(name))? {
+        if let Ok(ep) = decode::<HttpEndpointRecord>(&v) {
+            if ep.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_http_cl(name))? {
+        if let Ok(cl) = decode::<HttpClientRecord>(&v) {
+            if cl.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    tombstone_runtime_file(store, name, path, &mut tx)?;
     for eid in &rec.edge_ids {
         tx.delete_edge(bindb::EdgeId::new(eid.clone()));
     }
     tx.delete_object(fid);
     if !tx.is_empty() {
         store.commit_buffered(tx, ACTOR, format!("tombstone {path}"))?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn persist_runtime_facts(
+    tx: &mut Transaction,
+    edge_ids: &mut Vec<String>,
+    fid: &ObjectId,
+    name: &str,
+    path: &str,
+    text: &str,
+    ir: &FileIr,
+    sha: &str,
+    provenance: &Provenance,
+) -> Result<()> {
+    let mut bindings = extract_helm_value_bindings(path, text);
+    bindings.extend(extract_helm_template_bindings(path, text));
+    for read in &ir.config_reads {
+        bindings.push(ConfigBindingRecord {
+            file_path: path.to_string(),
+            key: read.key.clone(),
+            kind: read.kind.clone(),
+            structural_value: read.structural_value.clone(),
+            context: String::new(),
+            chart: String::new(),
+            propagates_to: String::new(),
+            line: read.line,
+            sha: String::new(),
+        });
+    }
+    for mut rec in bindings {
+        rec.sha = sha.to_string();
+        rec.file_path = path.to_string();
+        let id = config_binding_id(name, path, &rec.kind, &rec.key, &rec.context, rec.line);
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
+
+    for mut rec in extract_workloads(path, text) {
+        rec.sha = sha.to_string();
+        let id = workload_id(
+            name,
+            path,
+            &rec.kind,
+            &rec.name,
+            &rec.container,
+            &rec.context,
+            rec.line,
+        );
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
+    for mut rec in extract_resources(path, text) {
+        rec.sha = sha.to_string();
+        let id = resource_id(name, path, &rec.resource, &rec.context, rec.line);
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
+
+    let mut storage = extract_helm_storage(path, text);
+    for fact in &ir.storage_facts {
+        storage.push(StorageContractRecord {
+            file_path: path.to_string(),
+            kind: fact.kind.clone(),
+            name: fact.name.clone(),
+            structural_value: fact.structural_value.clone(),
+            role: fact.role.clone(),
+            in_test: fact.in_test,
+            context: String::new(),
+            line: fact.line,
+            sha: String::new(),
+        });
+    }
+    for mut rec in storage {
+        rec.sha = sha.to_string();
+        rec.file_path = path.to_string();
+        let id = storage_id(
+            name,
+            path,
+            &rec.kind,
+            &rec.name,
+            &rec.structural_value,
+            rec.line,
+        );
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
+    for helper in &ir.path_helpers {
+        let rec = PathHelperRecord {
+            file_path: path.to_string(),
+            function: helper.function.clone(),
+            path_template: helper.path_template.clone(),
+            line: helper.line,
+            in_test: helper.in_test,
+            sha: sha.to_string(),
+        };
+        let id = path_helper_id(name, path, &rec.function, &rec.path_template, rec.line);
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
+    for helper in &ir.location_helpers {
+        let rec = LocationHelperRecord {
+            file_path: path.to_string(),
+            function: helper.function.clone(),
+            key: helper.key.clone(),
+            line: helper.line,
+            in_test: helper.in_test,
+            sha: sha.to_string(),
+        };
+        let id = location_helper_id(name, path, &rec.function, &rec.key, rec.line);
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
+    for bind in &ir.name_binds {
+        let rec = NameBindRecord {
+            file_path: path.to_string(),
+            function: bind.function.clone(),
+            name: bind.name.clone(),
+            callee: bind.callee.clone(),
+            line: bind.line,
+            in_test: bind.in_test,
+            sha: sha.to_string(),
+        };
+        let id = name_bind_id(name, path, &rec.function, &rec.name, &rec.callee, rec.line);
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
+    for stub in &ir.disconnected_stubs {
+        let rec = StubRecord {
+            file_path: path.to_string(),
+            function: stub.function.clone(),
+            reason: stub.reason.clone(),
+            line: stub.line,
+            in_test: stub.in_test,
+            sha: sha.to_string(),
+        };
+        let id = stub_id(name, path, &rec.function, rec.line);
+        put_json(tx, id.clone(), &rec, Some(provenance.clone()))?;
+        add_edge(tx, edge_ids, REL_CONTAINS, fid, &id, provenance);
+    }
+    Ok(())
+}
+
+fn tombstone_runtime_file(
+    store: &BinderStore,
+    name: &str,
+    path: &str,
+    tx: &mut Transaction,
+) -> Result<()> {
+    for v in store.list(&crate::ids::prefix_cfgbind(name))? {
+        if let Ok(rec) = decode::<ConfigBindingRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_workload(name))? {
+        if let Ok(rec) = decode::<WorkloadRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_resource(name))? {
+        if let Ok(rec) = decode::<ResourceRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_storage(name))? {
+        if let Ok(rec) = decode::<StorageContractRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_path_helper(name))? {
+        if let Ok(rec) = decode::<PathHelperRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_location_helper(name))? {
+        if let Ok(rec) = decode::<LocationHelperRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_name_bind(name))? {
+        if let Ok(rec) = decode::<NameBindRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
+    }
+    for v in store.list(&crate::ids::prefix_stub(name))? {
+        if let Ok(rec) = decode::<StubRecord>(&v) {
+            if rec.file_path == path {
+                tx.delete_object(v.object_id.clone());
+            }
+        }
     }
     Ok(())
 }
@@ -777,6 +1099,179 @@ fn stamp_commit_catalog(
     )?;
     store.commit_buffered(tx, ACTOR, format!("catalog {}", head.sha))?;
     store.flush()?;
+    Ok(())
+}
+
+enum RuntimeSchema {
+    Missing,
+    Outdated,
+    Ready { sha: String },
+}
+
+fn runtime_schema_state(store: &BinderStore, name: &str) -> Result<RuntimeSchema> {
+    let Some(v) = store.get(&crate::ids::runtime_schema_id(name))? else {
+        return Ok(RuntimeSchema::Missing);
+    };
+    let Ok(marker) = decode::<serde_json::Value>(&v) else {
+        return Ok(RuntimeSchema::Outdated);
+    };
+    if marker.get("schema").and_then(|s| s.as_str()) != Some("runtime-v7") {
+        return Ok(RuntimeSchema::Outdated);
+    }
+    let Some(sha) = marker.get("sha").and_then(|s| s.as_str()) else {
+        return Ok(RuntimeSchema::Outdated);
+    };
+    Ok(RuntimeSchema::Ready {
+        sha: sha.to_string(),
+    })
+}
+
+fn stamp_unchanged_runtime_sha(
+    store: &BinderStore,
+    name: &str,
+    sha: &str,
+    rewritten: &std::collections::HashSet<String>,
+    provenance: &Provenance,
+) -> Result<()> {
+    let mut tx = Transaction::new();
+    stamp_sha_records::<HttpEndpointRecord>(
+        store,
+        &crate::ids::prefix_http_ep(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<HttpClientRecord>(
+        store,
+        &crate::ids::prefix_http_cl(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<ConfigBindingRecord>(
+        store,
+        &crate::ids::prefix_cfgbind(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<WorkloadRecord>(
+        store,
+        &crate::ids::prefix_workload(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<ResourceRecord>(
+        store,
+        &crate::ids::prefix_resource(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<StorageContractRecord>(
+        store,
+        &crate::ids::prefix_storage(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<PathHelperRecord>(
+        store,
+        &crate::ids::prefix_path_helper(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<LocationHelperRecord>(
+        store,
+        &crate::ids::prefix_location_helper(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<NameBindRecord>(
+        store,
+        &crate::ids::prefix_name_bind(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    stamp_sha_records::<StubRecord>(
+        store,
+        &crate::ids::prefix_stub(name),
+        sha,
+        rewritten,
+        provenance,
+        &mut tx,
+        |r| r.file_path.as_str(),
+        |r, s| r.sha = s.to_string(),
+        |r| r.sha.as_str(),
+    )?;
+    if !tx.is_empty() {
+        store.commit_buffered(tx, ACTOR, format!("stamp runtime sha {name}"))?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stamp_sha_records<T: serde::de::DeserializeOwned + serde::Serialize>(
+    store: &BinderStore,
+    prefix: &str,
+    sha: &str,
+    rewritten: &std::collections::HashSet<String>,
+    provenance: &Provenance,
+    tx: &mut Transaction,
+    file_path: impl Fn(&T) -> &str,
+    set_sha: impl Fn(&mut T, &str),
+    get_sha: impl Fn(&T) -> &str,
+) -> Result<()> {
+    for v in store.list(prefix)? {
+        let Ok(mut rec) = decode::<T>(&v) else {
+            continue;
+        };
+        if rewritten.contains(file_path(&rec)) || get_sha(&rec) == sha {
+            continue;
+        }
+        set_sha(&mut rec, sha);
+        put_json(tx, v.object_id.clone(), &rec, Some(provenance.clone()))?;
+    }
     Ok(())
 }
 
@@ -891,7 +1386,36 @@ fn walk_size(p: &Path) -> u64 {
 
 /// Open an existing store for queries.
 pub fn open_store(path: &Path) -> Result<BinderStore> {
-    Ok(BinderStore::open(path)?)
+    open_binder(path)
+}
+
+/// bindb exclusive flock can still read as held for a brief window after close
+/// when another thread in the same process reopens a different store, or when
+/// the same store is reopened immediately. Retry a bounded number of times.
+fn store_is_locked(err: &bindb::StoreError) -> bool {
+    let msg = err.to_string().to_ascii_lowercase();
+    msg.contains("locked")
+        || msg.contains("wouldblock")
+        || msg.contains("resource temporarily unavailable")
+}
+
+fn open_binder(path: &Path) -> Result<BinderStore> {
+    let mut delay_ms = 5u64;
+    let mut last_locked = None;
+    for attempt in 0..12 {
+        match BinderStore::open(path) {
+            Ok(store) => return Ok(store),
+            Err(e) if store_is_locked(&e) && attempt + 1 < 12 => {
+                last_locked = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                delay_ms = (delay_ms * 2).min(40);
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(last_locked
+        .map(CodeintelError::from)
+        .unwrap_or_else(|| CodeintelError::Store(bindb::StoreError::Closed)))
 }
 
 pub fn decode_obj<T: serde::de::DeserializeOwned>(v: &bindb::BinderObjectVersion) -> Result<T> {
@@ -1282,10 +1806,7 @@ fn is_infra_yaml(path: &str) -> bool {
         }
     }
     let name = path.rsplit('/').next().unwrap_or(path);
-    if name.starts_with("values") && (name.ends_with(".yaml") || name.ends_with(".yml")) {
-        return true;
-    }
-    false
+    name.starts_with("values") && (name.ends_with(".yaml") || name.ends_with(".yml"))
 }
 
 fn yaml_doc_kind(path: &str) -> String {

@@ -17,6 +17,8 @@ pub const REL_IN_REPO: &str = "IN_REPO";
 pub const REL_PARENT_OF: &str = "PARENT_OF";
 /// Written from issue_id → file_id when a commit subject references #NNN.
 pub const REL_RESOLVES: &str = "RESOLVES";
+/// Runtime HTTP hop. Distinct from crate `DEPENDS_ON`.
+pub const REL_RUNTIME_HTTP: &str = "RUNTIME_HTTP";
 
 pub fn repo_id(name: &str) -> ObjectId {
     ObjectId::new(format!("code://repo/{name}"))
@@ -48,6 +50,11 @@ pub fn config_id(name: &str, path: &str, key: &str) -> ObjectId {
 
 pub fn sync_id(name: &str) -> ObjectId {
     ObjectId::new(format!("code://sync/{name}"))
+}
+
+/// Marks that runtime extract facts for this feature have been written.
+pub fn runtime_schema_id(name: &str) -> ObjectId {
+    ObjectId::new(format!("code://runtime-schema/{name}"))
 }
 
 pub fn edge_id(rel: &str, from: &ObjectId, to: &ObjectId) -> EdgeId {
@@ -98,6 +105,182 @@ pub fn prefix_crate(name: &str) -> String {
 
 pub fn prefix_config(name: &str) -> String {
     format!("code://config/{name}/")
+}
+
+pub fn http_endpoint_id(repo: &str, path: &str, method: &str, route: &str, line: u32) -> ObjectId {
+    ObjectId::new(format!(
+        "code://http-ep/{repo}/{path}/{method}/{route}/{line}"
+    ))
+}
+
+pub fn http_client_id(repo: &str, path: &str, line: u32, col: u32, method: &str) -> ObjectId {
+    ObjectId::new(format!(
+        "code://http-cl/{repo}/{path}/{line}/{col}/{method}"
+    ))
+}
+
+pub fn prefix_http_ep(name: &str) -> String {
+    format!("code://http-ep/{name}/")
+}
+
+pub fn prefix_http_cl(name: &str) -> String {
+    format!("code://http-cl/{name}/")
+}
+
+pub fn config_binding_id(
+    repo: &str,
+    path: &str,
+    kind: &str,
+    key: &str,
+    context: &str,
+    line: u32,
+) -> ObjectId {
+    ObjectId::new(format!(
+        "code://cfgbind/{repo}/{path}/{kind}/{key}/{context}/{line}"
+    ))
+}
+
+pub fn prefix_cfgbind(name: &str) -> String {
+    format!("code://cfgbind/{name}/")
+}
+
+pub fn workload_id(
+    repo: &str,
+    path: &str,
+    kind: &str,
+    name: &str,
+    container: &str,
+    context: &str,
+    line: u32,
+) -> ObjectId {
+    ObjectId::new(format!(
+        "code://workload/{repo}/{path}/{kind}/{name}/{container}/{context}/{line}"
+    ))
+}
+
+pub fn prefix_workload(name: &str) -> String {
+    format!("code://workload/{name}/")
+}
+
+pub fn resource_id(repo: &str, path: &str, resource: &str, context: &str, line: u32) -> ObjectId {
+    ObjectId::new(format!(
+        "code://resource/{repo}/{path}/{resource}/{context}/{line}"
+    ))
+}
+
+pub fn prefix_resource(name: &str) -> String {
+    format!("code://resource/{name}/")
+}
+
+pub fn storage_id(
+    repo: &str,
+    path: &str,
+    kind: &str,
+    name: &str,
+    value: &str,
+    line: u32,
+) -> ObjectId {
+    let token = value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    ObjectId::new(format!(
+        "code://storage/{repo}/{path}/{kind}/{name}/{token}/{line}"
+    ))
+}
+
+pub fn prefix_storage(name: &str) -> String {
+    format!("code://storage/{name}/")
+}
+
+pub fn path_helper_id(repo: &str, path: &str, function: &str, route: &str, line: u32) -> ObjectId {
+    ObjectId::new(format!(
+        "code://path-helper/{repo}/{path}/{function}/{route}/{line}"
+    ))
+}
+
+pub fn prefix_path_helper(name: &str) -> String {
+    format!("code://path-helper/{name}/")
+}
+
+pub fn location_helper_id(
+    repo: &str,
+    path: &str,
+    function: &str,
+    key: &str,
+    line: u32,
+) -> ObjectId {
+    ObjectId::new(format!(
+        "code://loc-helper/{repo}/{path}/{function}/{key}/{line}"
+    ))
+}
+
+pub fn prefix_location_helper(name: &str) -> String {
+    format!("code://loc-helper/{name}/")
+}
+
+pub fn name_bind_id(
+    repo: &str,
+    path: &str,
+    function: &str,
+    name: &str,
+    callee: &str,
+    line: u32,
+) -> ObjectId {
+    ObjectId::new(format!(
+        "code://name-bind/{repo}/{path}/{function}/{name}/{callee}/{line}"
+    ))
+}
+
+pub fn prefix_name_bind(name: &str) -> String {
+    format!("code://name-bind/{name}/")
+}
+
+pub fn stub_id(repo: &str, path: &str, function: &str, line: u32) -> ObjectId {
+    ObjectId::new(format!("code://stub/{repo}/{path}/{function}/{line}"))
+}
+
+pub fn prefix_stub(name: &str) -> String {
+    format!("code://stub/{name}/")
+}
+
+pub fn runtime_edge_id(
+    from_repo: &str,
+    path: &str,
+    line: u32,
+    context: &str,
+    to_repo: &str,
+    route: &str,
+) -> ObjectId {
+    ObjectId::new(format!(
+        "code://runtime/{from_repo}/{path}/{line}/{context}/{to_repo}/{route}"
+    ))
+}
+
+pub fn prefix_runtime() -> String {
+    "code://runtime/".into()
+}
+
+pub fn storage_finding_id(
+    producer_repo: &str,
+    consumer_repo: &str,
+    context: &str,
+    producer_path: &str,
+    producer_line: u32,
+) -> ObjectId {
+    ObjectId::new(format!(
+        "code://storage-finding/{producer_repo}/{consumer_repo}/{context}/{producer_path}/{producer_line}"
+    ))
+}
+
+pub fn prefix_storage_finding() -> String {
+    "code://storage-finding/".into()
 }
 
 pub fn prefix_commit(name: &str) -> String {

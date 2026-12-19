@@ -23,7 +23,8 @@ src/
   impact.rs        # change impact + inspection set from graph
   drift.rs         # historical drift via bindb as_of
   federation.rs    # cross-repo DEPENDS_ON in one store
-  architecture.rs  # agent-facing semantic API (Architecture)
+  architecture.rs  # agent-facing semantic API (Architecture), including `runtime`
+  runtime.rs       # cross-repo HTTP/config/storage link and `architecture runtime` query
   workflow.rs      # autonomous loop: plan → inspect → re-index → report
   report.rs        # validation metrics
   main.rs          # CLI; `architecture` and `workflow` are the agent JSON surface

@@ -129,6 +129,35 @@ pub struct ImportRecord {
     pub is_crate_local: bool,
 }
 
+/// HTTP server route extracted at index time. URL fields are scrubbed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HttpEndpointRecord {
+    pub file_path: String,
+    pub method: String,
+    pub path_template: String,
+    pub handler: String,
+    pub line: u32,
+    pub in_test: bool,
+    pub sha: String,
+}
+
+/// HTTP client call extracted at index time. URL fields are scrubbed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HttpClientRecord {
+    pub file_path: String,
+    pub method: String,
+    pub url_expr: String,
+    pub path_template: String,
+    pub library: String,
+    pub caller: String,
+    pub line: u32,
+    #[serde(default)]
+    pub col: u32,
+    pub in_test: bool,
+    pub job_role: String,
+    pub sha: String,
+}
+
 /// Flattened key from `dpk.toml` (and later other manifests). Values are tokens, not blobs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigKeyRecord {
@@ -136,6 +165,190 @@ pub struct ConfigKeyRecord {
     pub key: String,
     #[serde(default)]
     pub value_tokens: Vec<String>,
+}
+
+/// Config binding with a scrubbed structural value. Missing values are `unknown`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigBindingRecord {
+    pub file_path: String,
+    pub key: String,
+    pub kind: String,
+    pub structural_value: String,
+    pub context: String,
+    pub chart: String,
+    pub propagates_to: String,
+    pub line: u32,
+    pub sha: String,
+}
+
+/// Kubernetes workload or Service extracted from Git Helm/manifests.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkloadRecord {
+    pub file_path: String,
+    pub kind: String,
+    pub name: String,
+    pub chart: String,
+    pub image: String,
+    pub ports: Vec<String>,
+    /// Image repository or chart leaf from indexed evidence. Not a corpus mapping.
+    pub repo_alias: String,
+    /// Process module from the container command, when declared (`pkg.mod:app`).
+    #[serde(default)]
+    pub module: String,
+    #[serde(default)]
+    pub container: String,
+    pub context: String,
+    pub line: u32,
+    pub sha: String,
+}
+
+/// Declared resource request or limit, including `nvidia.com/gpu`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceRecord {
+    pub file_path: String,
+    pub workload: String,
+    pub resource: String,
+    pub quantity: String,
+    pub context: String,
+    pub line: u32,
+    pub sha: String,
+}
+
+/// Storage contract: local path, volume, `file://`, or S3 structural names.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageContractRecord {
+    pub file_path: String,
+    pub kind: String,
+    pub name: String,
+    pub structural_value: String,
+    pub role: String,
+    pub in_test: bool,
+    pub context: String,
+    pub line: u32,
+    pub sha: String,
+}
+
+/// Cross-repo runtime hop with confidence and evidence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeEdgeRecord {
+    pub from_repo: String,
+    pub to_repo: String,
+    pub method: String,
+    pub path_template: String,
+    pub location_key: String,
+    pub location_value: String,
+    pub confidence: String,
+    pub context: String,
+    pub alias_chart: String,
+    pub alias_image: String,
+    pub evidence_path: String,
+    pub evidence_line: u32,
+    #[serde(default)]
+    pub evidence_col: u32,
+    pub evidence_sha: String,
+    #[serde(default)]
+    pub config_repo: String,
+    #[serde(default)]
+    pub config_path: String,
+    #[serde(default)]
+    pub config_line: u32,
+    #[serde(default)]
+    pub config_sha: String,
+    #[serde(default)]
+    pub helper_function: String,
+    #[serde(default)]
+    pub helper_path: String,
+    #[serde(default)]
+    pub helper_line: u32,
+    #[serde(default)]
+    pub helper_sha: String,
+    #[serde(default)]
+    pub target_repo: String,
+    #[serde(default)]
+    pub target_path: String,
+    #[serde(default)]
+    pub target_line: u32,
+    #[serde(default)]
+    pub target_sha: String,
+}
+
+/// Storage contract finding, including incompatible cross-container transfers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageFindingRecord {
+    pub producer_repo: String,
+    pub consumer_repo: String,
+    pub kind: String,
+    pub detail: String,
+    pub context: String,
+    #[serde(default)]
+    pub confidence: String,
+    #[serde(default)]
+    pub producer_path: String,
+    #[serde(default)]
+    pub producer_line: u32,
+    #[serde(default)]
+    pub producer_sha: String,
+    #[serde(default)]
+    pub consumer_path: String,
+    #[serde(default)]
+    pub consumer_line: u32,
+    #[serde(default)]
+    pub consumer_sha: String,
+    #[serde(default)]
+    pub asset: String,
+    #[serde(default)]
+    pub forwarder_repo: String,
+    #[serde(default)]
+    pub forwarder_path: String,
+    #[serde(default)]
+    pub forwarder_line: u32,
+    #[serde(default)]
+    pub forwarder_sha: String,
+}
+
+/// Indexed disconnected execution path with no outbound provider call.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StubRecord {
+    pub file_path: String,
+    pub function: String,
+    pub reason: String,
+    pub line: u32,
+    pub in_test: bool,
+    pub sha: String,
+}
+
+/// Function that returns a path template for helper-generated client URLs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PathHelperRecord {
+    pub file_path: String,
+    pub function: String,
+    pub path_template: String,
+    pub line: u32,
+    pub in_test: bool,
+    pub sha: String,
+}
+
+/// Function that returns a settings/env location key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocationHelperRecord {
+    pub file_path: String,
+    pub function: String,
+    pub key: String,
+    pub line: u32,
+    pub in_test: bool,
+    pub sha: String,
+}
+
+/// Local assignment that binds a name to a helper or location key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NameBindRecord {
+    pub file_path: String,
+    pub function: String,
+    pub name: String,
+    pub callee: String,
+    pub line: u32,
+    pub in_test: bool,
+    pub sha: String,
 }
 
 /// GitHub issue fetched via `gh issue list`. Stored per codeintel repo name.
