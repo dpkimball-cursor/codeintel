@@ -80,3 +80,7 @@ Golden acceptance remains open. The pinned writer uses Path.as_uri() in wan2_pip
 
 1. **Blocking · Stale pre-feature stores.** backfill = same_sha && !schema_present skips unchanged blobs when the old checkout SHA differs, exactly the case for Foreman and infra. The marker is then written and missing facts become permanent. Handle missing/outdated schema regardless of HEAD changes, preserve deletions using old-tree differences, and validate marker version and SHA. Extend the backfill fixture with an unrelated commit between dropping runtime facts and reindexing. Assert unchanged routes return, obsolete files disappear, and the next run skips.
 2. **P1 · No-op must avoid rewriting graph.** The skip branch calls link_runtime which deletes and rewrites all runtime edges and findings. The test only checks stats. Skip graph writes on a clean same-SHA run; relink on changed peers. Assert persisted graph versions or commit clock are unchanged on a repeated index with a nonempty runtime graph. Ensure unchanged-file evidence reports the correct indexed revision after unrelated commits.
+
+## I-4 round 2 · 621b64e
+
+**PASS** · All seven incremental tests passed. Missing or outdated schema now triggers reprocessing of untouched files alongside normal changes and deletions. The clean skip path avoids relinking and unchanged evidence receives the new SHA. Proceed to I-5. Verify runtime, plan and impact using the indexed store with source checkouts unavailable, including explicit missing and unknown freshness cases.
