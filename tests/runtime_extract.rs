@@ -505,3 +505,112 @@ fn persist_omits_synthetic_credential_markers() {
     assert!(!dumped.contains("leak_marker"), "{dumped}");
     assert!(!dumped.contains("comment_marker"), "{dumped}");
 }
+
+#[test]
+fn nested_secret_ancestors_and_slash_notes_are_not_persisted() {
+    let binds = extract_helm_value_bindings(
+        "charts/tools/values.yaml",
+        "config:\n  secret:\n    value: 123456\n  passwordPrefix: sensitive/marker\n  note: arbitrary_marker/extra\ns3:\n  keyPrefix: assets/\n",
+    );
+    let dumped = format!("{binds:?}");
+    assert!(!dumped.contains("123456"), "{dumped}");
+    assert!(!dumped.contains("sensitive/marker"), "{dumped}");
+    assert!(!dumped.contains("arbitrary_marker/extra"), "{dumped}");
+    let prefix = binds
+        .iter()
+        .find(|b| b.key == "s3.keyPrefix")
+        .expect("prefix");
+    assert_eq!(prefix.structural_value, "assets/");
+}
+
+#[test]
+fn aligned_container_dashes_keep_ports_and_ignore_volume_peers() {
+    let indented = r#"
+kind: Deployment
+metadata:
+  name: app
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/example/api:1
+          ports:
+            - containerPort: 8000
+        - name: sidecar
+          image: ghcr.io/example/sidecar:1
+          ports:
+            - containerPort: 9090
+      volumes:
+        - name: data
+          emptyDir: {}
+"#;
+    let aligned = r#"
+kind: Deployment
+metadata:
+  name: app
+spec:
+  template:
+    spec:
+      containers:
+      - name: api
+        image: ghcr.io/example/api:1
+        ports:
+        - containerPort: 8000
+      - name: sidecar
+        image: ghcr.io/example/sidecar:1
+        ports:
+        - containerPort: 9090
+      volumes:
+      - name: data
+        emptyDir: {}
+"#;
+    for text in [indented, aligned] {
+        let workloads = extract_workloads("charts/app/templates/deployment.yaml", text);
+        let containers: Vec<_> = workloads
+            .iter()
+            .filter(|w| w.kind == "Deployment")
+            .collect();
+        assert_eq!(containers.len(), 2, "{workloads:?}");
+        assert!(containers.iter().any(|w| w.container == "api"
+            && w.image == "ghcr.io/example/api:1"
+            && w.ports == vec!["8000".to_string()]));
+        assert!(containers.iter().any(|w| w.container == "sidecar"
+            && w.image == "ghcr.io/example/sidecar:1"
+            && w.ports == vec!["9090".to_string()]));
+        assert!(!containers.iter().any(|w| w.container == "data"));
+    }
+}
+
+#[test]
+fn persist_omits_nested_secret_and_slash_note_markers() {
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init"]);
+    fs::create_dir_all(repo.path().join("charts/tools")).unwrap();
+    fs::write(
+        repo.path().join("charts/tools/values.yaml"),
+        "config:\n  secret:\n    value: 123456\n  passwordPrefix: sensitive/marker\n  note: arbitrary_marker/extra\n",
+    )
+    .unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-m", "init"]);
+    let store = tempfile::tempdir().unwrap();
+    index(IndexOptions {
+        repo_root: repo.path().to_path_buf(),
+        store_path: store.path().to_path_buf(),
+        name: Some("demo".into()),
+    })
+    .unwrap();
+    let db = open_store(store.path()).unwrap();
+    let mut dumped = String::new();
+    for v in db.list(&codeintel::ids::prefix_cfgbind("demo")).unwrap() {
+        dumped.push_str(&v.object_id.0);
+        if let Some(payload) = v.payload.as_ref() {
+            dumped.push_str(&String::from_utf8_lossy(payload));
+        }
+    }
+    db.close().unwrap();
+    assert!(!dumped.contains("123456"), "{dumped}");
+    assert!(!dumped.contains("sensitive/marker"), "{dumped}");
+    assert!(!dumped.contains("arbitrary_marker/extra"), "{dumped}");
+}

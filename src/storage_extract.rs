@@ -94,7 +94,11 @@ fn extract_volume_mounts(path: &str, text: &str) -> Vec<StorageContractRecord> {
             in_containers = false;
         }
         let bare = trimmed.trim_start_matches('-').trim();
-        if in_containers && trimmed.starts_with("- name:") && indent <= containers_indent + 2 {
+        if in_containers
+            && trimmed.starts_with("- name:")
+            && indent >= containers_indent
+            && indent <= containers_indent + 2
+        {
             if let Some(rest) = bare.strip_prefix("name:") {
                 let candidate = rest.trim().trim_matches('"');
                 if looks_container_name(candidate) {

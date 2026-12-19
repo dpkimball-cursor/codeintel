@@ -369,67 +369,126 @@ pub fn scrub_structural_value(key: &str, value: &str) -> String {
 }
 
 fn is_secret_key(key: &str) -> bool {
-    let last = key.rsplit('.').next().unwrap_or(key);
-    let lower = last.to_ascii_lowercase();
-    if lower.contains("prefix") {
+    key.split('.')
+        .any(|segment| is_secret_segment(&segment.to_ascii_lowercase()))
+}
+
+fn is_secret_segment(lower: &str) -> bool {
+    if is_safe_storage_prefix_key(lower) {
         return false;
     }
-    lower.contains("password")
+    lower == "auth"
+        || lower.contains("password")
         || lower.contains("passwd")
         || lower.contains("secret")
         || lower.contains("token")
         || lower.contains("credential")
         || lower.contains("apikey")
         || lower.ends_with("api_key")
-        || lower == "auth"
+}
+
+fn is_safe_storage_prefix_key(lower: &str) -> bool {
+    lower == "keyprefix" || lower == "prefix" || lower.ends_with("keyprefix")
 }
 
 fn is_validated_structural(key: &str, value: &str) -> bool {
-    if value == "unknown" || value == "redacted" || value == "true" || value == "false" {
-        return true;
-    }
-    if value.chars().all(|c| c.is_ascii_digit()) {
-        return true;
-    }
-    if value.ends_with('m') || value.ends_with("Gi") || value.ends_with("Mi") {
-        return value
-            .trim_end_matches(|c: char| c.is_ascii_alphabetic())
-            .chars()
-            .all(|c| c.is_ascii_digit());
-    }
-    if value.contains("://")
-        || value.starts_with('/')
-        || value.starts_with("./")
-        || value.ends_with('/')
-        || value.contains(".svc.")
-    {
-        return true;
-    }
-    if value.contains('/')
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'))
-    {
+    if value == "unknown" || value == "redacted" {
         return true;
     }
     let last = key.rsplit('.').next().unwrap_or(key).to_ascii_lowercase();
-    let structural_key = last.ends_with("url")
-        || last.ends_with("host")
-        || last.ends_with("dir")
+    if value == "true" || value == "false" {
+        return is_flag_key(&last);
+    }
+    if value.chars().all(|c| c.is_ascii_digit()) {
+        return is_numeric_key(&last);
+    }
+    if is_resource_quantity(value) {
+        return last == "cpu" || last == "memory" || last.contains("gpu");
+    }
+    if looks_url(value) {
+        return is_url_key(&last) || last.contains("endpoint");
+    }
+    if looks_fs_path(value) {
+        return is_path_key(&last) || is_safe_storage_prefix_key(&last);
+    }
+    if looks_model_id(value) {
+        return last.ends_with("modelid") || last == "repository" || last == "tag";
+    }
+    if looks_identifier(value) {
+        return is_identifier_key(&last);
+    }
+    false
+}
+
+fn is_flag_key(last: &str) -> bool {
+    last.starts_with("use")
+        || last.starts_with("enable")
+        || last.ends_with("enabled")
+        || last.contains("s3")
+}
+
+fn is_numeric_key(last: &str) -> bool {
+    last.contains("port")
+        || last.contains("replica")
+        || last.contains("gpu")
+        || last == "cpu"
+        || last == "memory"
+}
+
+fn is_resource_quantity(value: &str) -> bool {
+    (value.ends_with('m') || value.ends_with("Gi") || value.ends_with("Mi"))
+        && value
+            .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+            .chars()
+            .all(|c| c.is_ascii_digit())
+}
+
+fn looks_url(value: &str) -> bool {
+    value.contains("://") || value.contains(".svc.")
+}
+
+fn looks_fs_path(value: &str) -> bool {
+    value.starts_with('/')
+        || value.starts_with("./")
+        || (value.ends_with('/')
+            && value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-')))
+}
+
+fn looks_model_id(value: &str) -> bool {
+    value.contains('/')
+        && !value.contains(' ')
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'))
+}
+
+fn looks_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
+}
+
+fn is_url_key(last: &str) -> bool {
+    last.ends_with("url") || last.ends_with("host") || last.contains("endpoint")
+}
+
+fn is_path_key(last: &str) -> bool {
+    last.ends_with("dir")
         || last.ends_with("path")
-        || last.ends_with("bucket")
-        || last.ends_with("prefix")
-        || last.ends_with("modelid")
+        || last.contains("outdir")
+        || last.contains("hfhome")
+}
+
+fn is_identifier_key(last: &str) -> bool {
+    last.ends_with("bucket")
         || last.ends_with("backend")
         || last == "repository"
         || last == "tag"
-        || last == "port"
-        || last == "targetport"
-        || last == "nodeport";
-    structural_key
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':'))
+        || last.ends_with("modelid")
+        || is_safe_storage_prefix_key(last)
 }
 
 #[cfg(test)]

@@ -133,10 +133,12 @@ fn extract_containers(text: &str) -> Vec<ContainerFact> {
                     continue;
                 }
                 let indent = line.len() - line.trim_start().len();
-                if indent <= base_indent {
+                let trimmed = line.trim();
+                // kubectl-style YAML may align the sequence dash with `containers:`.
+                if indent < base_indent || (indent == base_indent && !trimmed.starts_with('-')) {
                     break;
                 }
-                if line.trim().starts_with("- ") || line.trim() == "-" {
+                if trimmed.starts_with("- ") || trimmed == "-" {
                     let start = i;
                     let item_indent = indent;
                     i += 1;
