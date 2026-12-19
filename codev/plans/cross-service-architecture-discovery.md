@@ -200,7 +200,7 @@ SQL/gRPC confirmed edges, System map UI rewrite, live cluster, PR creation.
 |-------|--------|
 | Branch | `feature/cross-service-architecture-discovery` |
 | PR | pending |
-| Status | D recorded; E evidence submitted for independent review |
+| Status | R retro submitted; issue #67 open; PR pending |
 | Deploy | `make b` from `codeintel/` on `869e0ac`: lint/test/build success; image/deploy skipped by `dpk.toml`; artifact `target/release/codeintel`. Local `make b` resolved the dirty sibling bindb 0.1.4 and temporarily rewrote `Cargo.lock`; the committed 0.1.2 lockfile was restored. Operator store and sibling bindb were not modified. |
 
 ### I-6 evidence commands
@@ -232,3 +232,5 @@ Temporary store `/tmp/codeintel-e-eval/store` indexed the four pinned SHAs. Quer
 | 9 GPU | QA `keepsake-sd-api` `nvidia.com/gpu: 1` from `charts/keepsake-sd-api/values-qa.yaml` lines 25 and 29, SHA `b70d88e5`. |
 | 10 S3 | `FOREMAN_S3_BUCKET` helm env `charts/foreman/templates/deployment.yaml` line 100 and settings `backend/app/core/config.py` line 82. |
 | 11 Federation | `architecture federation` `source_files_opened: 0`; no crate `DEPENDS_ON` rows from the four Python/Helm repos. Binder crate fixture remains in `golden_corpus.rs`. |
+
+`selected: demo` is the static fallback when Foreman URL settings are unknown. Storage finding rows repeat producer sites across contexts and confidence levels; they are not separate incidents.

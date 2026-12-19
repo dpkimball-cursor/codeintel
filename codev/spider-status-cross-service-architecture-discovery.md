@@ -14,8 +14,8 @@ Product owner: Darin
 | S — Specify | **PASS** | Independent reviewer PASS | Review round 2 |
 | P — Plan | **PASS** | Independent reviewer PASS | Review P round 1 |
 | I — Implement | **PASS** | Reviewer PASS for I-6 | I-6 round 3 PASS at `869e0ac` |
-| D — Deploy | **recorded** | `make b` recorded | `make b` success on `869e0ac`; `target/release/codeintel`; image/deploy skipped by project default |
-| E — Evaluate | **submitted** | Formal verdict vs spec | Evidence matrix in the plan; waiting for independent review |
-| R — Retro | blocked | Lessons, traceability, closure rules | Not started |
+| D — Deploy | **PASS** | `make b` recorded | D/E round 1 PASS; `make b` on `869e0ac`; `target/release/codeintel` |
+| E — Evaluate | **PASS** | Formal verdict vs spec | D/E round 1 PASS; pinned-corpus matrix in the plan |
+| R — Retro | **submitted** | Lessons, traceability, closure rules | `codev/retros/cross-service-architecture-discovery.md`; issue #67 open; PR pending |
 
 Do not advance on silence. Do not self-approve. Do not open a PR without Darin.
