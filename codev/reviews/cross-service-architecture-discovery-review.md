@@ -1,0 +1,9 @@
+
+## S round 1 · 43b9e0e
+
+**REQUEST CHANGES** · [Spec](../specs/cross-service-architecture-discovery.md) · [Issue #67](https://github.com/dpkimball/codeintel/issues/67). Keep P blocked. The separate runtime view and preservation of crate federation are sound.
+
+1. **P1 · Cover the motivating failures.** A nonempty graph with three HTTP edges could pass while missing the actual diagnosis. Add checkable results for direct video submit/poll, SD_MODEL_ID feeding image and video loads, file:// output crossing containers, provider selection by environment and disconnected narrated-poem stubs. Use a pinned Foreman revision containing 0066. A missing required fixture must fail coverage. Distinguish unknown from absent. Require runtime evidence in plan and impact as requested.
+2. **P1 · Evidence and confidence.** Require repo, SHA, path and line for caller, target and configuration hops. Separate verified static bindings, inferred candidates and unresolved calls. Two services sharing /jobs, test-only clients, missing Helm values, and mutually exclusive dev/QA settings must not create false confirmed links. Scrub credentials, query strings and signed URLs before persistence, including evidence and diagnostics. Add negative fixtures.
+3. **P1 · Incremental correctness.** Define same-SHA backfill for pre-feature stores, no-op after upgrade, removal of obsolete facts on edits/deletes and relinking when only the peer changes. Test changing index order. Report missing required repos and unknown freshness if checkout refs are unavailable. Preserve zero source reads for graph queries.
+4. **P2 · Scope.** Specify testable support for SQL/gRPC or explicitly defer these beyond the initial HTTP/config/storage slice. Give the developer role to Grok in the status records. Keep PR pending and submit the revised spec through Git.
