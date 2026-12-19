@@ -4,13 +4,13 @@ Issue: https://github.com/dpkimball/codeintel/issues/67
 Spec: `codev/specs/cross-service-architecture-discovery.md`  
 Branch: `feature/cross-service-architecture-discovery`  
 PR: **pending** (Darin authorization required)  
-Developer: Cursor  
+Developer: Grok  
 Reviewer: ChatGPT (Codex)  
 Product owner: Darin  
 
 | Phase | Status | Exit criteria | Evidence |
 |-------|--------|---------------|----------|
-| S — Specify | **in review** | Independent reviewer PASS | Spec + issue #67 pushed; waiting on `codev/reviews/` |
+| S — Specify | **in review (round 2)** | Independent reviewer PASS | S round 1 REQUEST CHANGES addressed; revised spec submitted |
 | P — Plan | blocked | Independent reviewer PASS | Not started |
 | I — Implement | blocked | Reviewer PASS per phase | Not started |
 | D — Deploy | blocked | `make b` recorded | Not started |
