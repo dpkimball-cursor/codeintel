@@ -47,4 +47,6 @@ Analyzer provenance is an explicit input. `enforce` refuses an untrusted analyze
 
 Default mode is `report`. `enforce` writes the job summary and uploads `architecture-regression-report` before the failing exit.
 
-The sample consumer is `.github/workflows/architecture-regression-sample.yml`. It is `workflow_dispatch` only and supplies a real `HEAD~1` / `HEAD` pair. The pull-request and default-branch pilot is I-4.
+The sample consumer is `.github/workflows/architecture-regression-sample.yml`. It is `workflow_dispatch` only and supplies a real `HEAD~1` / `HEAD` pair.
+
+The CodeIntel pilot is `.github/workflows/architecture-regression.yml`. It runs on `pull_request` and `push` to `master` in report-only mode on `ubuntu-latest`, matching `ci.yml`. Fork pull requests must not be scheduled onto `product-ci`. The job fetches both comparison SHAs, restores immutable baseline objects from cache, and saves a new object only after a `master` push. The shared dpk-ci workflow uses self-hosted labels and must not be attached to untrusted fork pull requests. The Foreman example caller is `docs/examples/architecture-regression-foreman.yml`.
