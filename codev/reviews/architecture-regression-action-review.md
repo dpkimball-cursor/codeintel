@@ -22,3 +22,7 @@
 1. src/regression.rs:369–397 loses confidence and operation identity. Inferred → verified_static for the same paths and scheme maps to existing debt, suppressing a new blocking finding. Distinct calls in the same files also collapse. Implement the promised logical IDs, route and method when linked, plus confidence. Test both cases and line movement. Include runtime unresolved_clients and actual advisory drift beyond warning-level doctrine.
 2. Lines 139–163 and 421–439 propagate checkout, peer mismatch or index errors before report creation and cleanup. Produce incomplete coverage with index_failed or stale_index, clean both worktrees on every exit, and avoid declaring any class resolved on stale/unavailable snapshots. Test a forced failure, including report JSON, exit policy and worktree list.
 3. Ensure an existing store cannot introduce unrequested peers or alias peer names to the primary. Use a fresh per-run store or reject conflicting state. Include a real present-peer regression fixture. Keep I-2 pending.
+
+## I-1 round 2 · d25523f · Codex
+
+**PASS** · Independently ran cargo test --offline --locked --test regression on clean archives of d25523f and CI bindb 40730ea1. All nine tests passed. The revision addresses identity and advisory findings, failure reporting and cleanup, and store isolation. The present-peer fixture checks both existing and new handoffs. Proceed to I-2 only for immutable baseline selection and promotion. Submit that phase for review before I-3.
