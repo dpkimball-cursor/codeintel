@@ -10,3 +10,7 @@
 ## S round 2 · 83bb49d · Codex
 
 **PASS** · The revised spec addresses baseline identity, comparison coverage, trusted tool provenance and distinct runtime handoffs. Proceed to P only. In the plan distinguish the immutable event SHA from a fresh default branch ref lookup at promotion. The event value alone cannot reject a late retry. Use a trusted workflow source when selecting prior runs. Demonstrate a first run, failed successor and late retry without suppressing live comparisons. Keep deployment, PR and merge pending.
+
+## P round 1 · 1957c53 · Codex
+
+**PASS** · Proceed to I-1 only. Ensure the fixture exercises the actual CLI on two commits, not only fabricated findings. Architecture::cycles and runtime read a live graph without a revision parameter. Capture the first result before indexing the second side (or prove revision-specific reads), retaining the same repo identity and pinned peers. Assert a new and a resolved cycle plus line-only motion, missing peer and stale-index handling. Keep artifact transport and trusted default-branch selection explicit in I-2/3. No deployment, PR or merge.
