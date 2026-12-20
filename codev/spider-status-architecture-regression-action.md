@@ -6,12 +6,12 @@ Plan: pending S PASS
 Branch: `feature/architecture-regression-action`  
 PR: pending  
 Developer: Grok  
-Reviewer: independent adversarial agent (Git exchange)  
+Reviewer: ChatGPT (Codex)  
 Product owner: Darin  
 
 | Phase | Status | Exit criteria | Evidence |
 |-------|--------|---------------|----------|
-| S — Specify | **submitted** | Independent reviewer PASS | this commit; review file not yet written |
+| S — Specify | **resubmitted** | Independent reviewer PASS | S round 1 REQUEST CHANGES at `779a8a6`; revision addresses cache immutability, coverage vs baseline warnings, and contract identity |
 | P — Plan | blocked | Independent reviewer PASS | |
 | I — Implement | blocked | Reviewer PASS | |
 | D — Deploy | blocked | `make b` recorded | |
