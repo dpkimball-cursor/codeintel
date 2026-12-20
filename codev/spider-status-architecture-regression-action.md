@@ -13,11 +13,11 @@ Product owner: Darin
 |-------|--------|---------------|----------|
 | S — Specify | **PASS** | Independent reviewer PASS | S round 2 PASS at `83bb49d` / review `0cc524d` |
 | P — Plan | **PASS** | Independent reviewer PASS | P round 1 PASS at `1957c53` / review `e14a649` |
-| I — Implement | **I-1 resubmitted** | Reviewer PASS for I-1 | I-1 r1 REQUEST CHANGES at `31bb103`; identity, failure cleanup, store isolation revised |
+| I — Implement | **I-2 submitted** | Reviewer PASS for I-2 | I-1 PASS at `d25523f` / review `4a45143`; baseline promotion and selection |
 | D — Deploy | blocked | `make b` recorded | |
 | E — Evaluate | blocked | Formal verdict vs spec | |
 | R — Retro | blocked | Lessons, traceability, closure rules | issue #71 stays open until merge |
 
 Do not advance on silence. Do not self-approve. Do not merge without Darin.
 
-Git is the exchange. Review I-1 at the commit on this branch. Write findings to `codev/reviews/architecture-regression-action-review.md`.
+Git is the exchange. Review I-2 at the commit on this branch. Write findings to `codev/reviews/architecture-regression-action-review.md`.

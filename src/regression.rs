@@ -44,6 +44,48 @@ pub struct RegressionRequest {
     pub peers: Vec<PeerCheckout>,
     pub profile: String,
     pub mode: RegressionMode,
+    pub baseline: BaselineRequest,
+}
+
+#[derive(Debug, Clone)]
+pub struct BaselineRequest {
+    pub dir: Option<PathBuf>,
+    pub event: String,
+    pub event_sha: Option<String>,
+    pub default_branch: String,
+    pub fresh_tip: Option<String>,
+    pub analyzer_provenance: String,
+    pub sha_override: bool,
+    pub workflow_source: String,
+}
+
+impl Default for BaselineRequest {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            event: "push".into(),
+            event_sha: None,
+            default_branch: "master".into(),
+            fresh_tip: None,
+            analyzer_provenance: "trusted_default_branch".into(),
+            sha_override: false,
+            workflow_source: "trusted_default_branch".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineObject {
+    pub repository: String,
+    pub default_branch: String,
+    pub to_sha: String,
+    pub analyzer_version: String,
+    pub analyzer_provenance: String,
+    pub workflow_source: String,
+    pub event: String,
+    pub live_coverage: String,
+    pub findings: Vec<RegressionFinding>,
+    pub promoted_unix_nanos: u128,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -76,6 +118,9 @@ pub struct RegressionReport {
     pub live_coverage: String,
     pub live_coverage_reasons: Vec<String>,
     pub baseline_warnings: Vec<String>,
+    pub selected_baseline_sha: Option<String>,
+    pub promotion: String,
+    pub promotion_reasons: Vec<String>,
     pub new: Vec<RegressionFinding>,
     pub existing: Vec<RegressionFinding>,
     pub resolved: Vec<RegressionFinding>,
@@ -112,7 +157,6 @@ impl Drop for WorktreeGuard {
 
 pub fn run_regression(req: &RegressionRequest) -> Result<RegressionReport> {
     let mut reasons = Vec::new();
-    let baseline_warnings = vec!["missing_baseline".into()];
 
     let from_sha = match resolve_sha(&req.repo, &req.from_sha) {
         Ok(s) => s,
@@ -209,21 +253,26 @@ pub fn run_regression(req: &RegressionRequest) -> Result<RegressionReport> {
         resolved.extend(removed);
     }
 
-    Ok(RegressionReport {
+    let live_coverage = if live_complete {
+        "complete".to_string()
+    } else {
+        "incomplete".to_string()
+    };
+    let analyzer_version = analyzer_version();
+    let mut report = RegressionReport {
         repository: req.name.clone(),
         from_sha,
-        to_sha,
-        analyzer_version: analyzer_version(),
+        to_sha: to_sha.clone(),
+        analyzer_version: analyzer_version.clone(),
         doctrine_profile: req.profile.clone(),
         mode: req.mode,
         peers: peer_pins,
-        live_coverage: if live_complete {
-            "complete".into()
-        } else {
-            "incomplete".into()
-        },
+        live_coverage,
         live_coverage_reasons: reasons,
-        baseline_warnings,
+        baseline_warnings: Vec::new(),
+        selected_baseline_sha: None,
+        promotion: "skipped".into(),
+        promotion_reasons: Vec::new(),
         new,
         existing,
         resolved,
@@ -232,7 +281,173 @@ pub fn run_regression(req: &RegressionRequest) -> Result<RegressionReport> {
             "duplicate_responsibilities".into(),
         ],
         source_files_opened_after_index: 0,
-    })
+    };
+    apply_baseline(req, &mut report)?;
+    Ok(report)
+}
+
+fn apply_baseline(req: &RegressionRequest, report: &mut RegressionReport) -> Result<()> {
+    let Some(dir) = req.baseline.dir.as_ref() else {
+        report.baseline_warnings.push("missing_baseline".into());
+        return Ok(());
+    };
+    fs::create_dir_all(dir)?;
+
+    let fresh_tip = match req.baseline.fresh_tip.clone() {
+        Some(tip) => tip,
+        None => lookup_branch_tip(&req.repo, &req.baseline.default_branch).unwrap_or_default(),
+    };
+    if let Some(selected) =
+        select_baseline(dir, &req.name, &req.baseline.default_branch, &fresh_tip)?
+    {
+        report.selected_baseline_sha = Some(selected.to_sha.clone());
+        if selected.analyzer_version != report.analyzer_version {
+            report
+                .baseline_warnings
+                .push("analyzer_version_changed".into());
+        }
+    } else {
+        report.baseline_warnings.push("missing_baseline".into());
+    }
+
+    let reasons = promotion_rejections(req, report, &fresh_tip);
+    if reasons.is_empty() {
+        write_baseline(dir, req, report)?;
+        report.promotion = "promoted".into();
+    } else {
+        report.promotion = "rejected".into();
+        report.promotion_reasons = reasons;
+    }
+    report.baseline_warnings.sort();
+    report.baseline_warnings.dedup();
+    Ok(())
+}
+
+fn promotion_rejections(
+    req: &RegressionRequest,
+    report: &RegressionReport,
+    fresh_tip: &str,
+) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if req.baseline.event != "push" {
+        reasons.push("not_default_branch_push".into());
+    }
+    if req.baseline.sha_override {
+        reasons.push("sha_override".into());
+    }
+    if req.baseline.analyzer_provenance != "trusted_default_branch" {
+        reasons.push("untrusted_analyzer".into());
+    }
+    if req.baseline.workflow_source != "trusted_default_branch" {
+        reasons.push("untrusted_workflow_source".into());
+    }
+    if report.live_coverage != "complete" {
+        reasons.push("incomplete_coverage".into());
+    }
+    let event_sha = req
+        .baseline
+        .event_sha
+        .clone()
+        .unwrap_or_else(|| report.to_sha.clone());
+    if report.to_sha != event_sha {
+        reasons.push("event_sha_mismatch".into());
+    }
+    if fresh_tip.is_empty() || report.to_sha != fresh_tip {
+        reasons.push("not_fresh_tip".into());
+    }
+    reasons
+}
+
+fn write_baseline(dir: &Path, req: &RegressionRequest, report: &RegressionReport) -> Result<()> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let object = BaselineObject {
+        repository: report.repository.clone(),
+        default_branch: req.baseline.default_branch.clone(),
+        to_sha: report.to_sha.clone(),
+        analyzer_version: report.analyzer_version.clone(),
+        analyzer_provenance: req.baseline.analyzer_provenance.clone(),
+        workflow_source: req.baseline.workflow_source.clone(),
+        event: req.baseline.event.clone(),
+        live_coverage: report.live_coverage.clone(),
+        findings: report
+            .new
+            .iter()
+            .chain(report.existing.iter())
+            .cloned()
+            .collect(),
+        promoted_unix_nanos: nanos,
+    };
+    let name = format!(
+        "{}__{}__{}__{}__{nanos}.json",
+        sanitize(&object.repository),
+        sanitize(&object.default_branch),
+        sanitize(&object.to_sha),
+        sanitize(&object.analyzer_version)
+    );
+    fs::write(dir.join(name), serde_json::to_vec_pretty(&object)?)?;
+    Ok(())
+}
+
+pub fn select_baseline(
+    dir: &Path,
+    repository: &str,
+    default_branch: &str,
+    tip_sha: &str,
+) -> Result<Option<BaselineObject>> {
+    if !dir.exists() {
+        return Ok(None);
+    }
+    let mut best: Option<BaselineObject> = None;
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let object: BaselineObject = serde_json::from_slice(&fs::read(&path)?)?;
+        if object.repository != repository
+            || object.default_branch != default_branch
+            || object.to_sha != tip_sha
+            || object.live_coverage != "complete"
+            || object.analyzer_provenance != "trusted_default_branch"
+            || object.workflow_source != "trusted_default_branch"
+            || object.event != "push"
+        {
+            continue;
+        }
+        match &best {
+            Some(current) if current.promoted_unix_nanos >= object.promoted_unix_nanos => {}
+            _ => best = Some(object),
+        }
+    }
+    Ok(best)
+}
+
+fn lookup_branch_tip(repo: &Path, branch: &str) -> Result<String> {
+    let out = git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ],
+    )?;
+    Ok(out.trim().to_string())
+}
+
+fn sanitize(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 struct SnapshotPair<'a> {

@@ -1,4 +1,4 @@
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use codeintel::indexer::{index, open_store, IndexOptions};
 use codeintel::query::QueryEngine;
 use codeintel::report::run_validation;
@@ -20,6 +20,54 @@ use std::path::PathBuf;
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Args)]
+struct RegressionCli {
+    /// Primary repository checkout (history must contain --from and --to).
+    repo: PathBuf,
+    #[arg(long)]
+    store: PathBuf,
+    #[arg(long)]
+    name: String,
+    #[arg(long)]
+    from: String,
+    #[arg(long)]
+    to: String,
+    /// Repeatable `name=/path/to/peer` pinned at the peer checkout SHA.
+    #[arg(long = "peer")]
+    peers: Vec<String>,
+    #[arg(long, default_value = "auto")]
+    profile: String,
+    #[arg(long, default_value = "report")]
+    mode: String,
+    /// Write the machine-readable report to this path.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Directory of immutable per-SHA baseline objects.
+    #[arg(long)]
+    baseline_dir: Option<PathBuf>,
+    /// GitHub event name: push or pull_request.
+    #[arg(long, default_value = "push")]
+    event: String,
+    /// Immutable event SHA (`github.sha`). Defaults to --to.
+    #[arg(long)]
+    event_sha: Option<String>,
+    /// Default branch used for trusted baseline selection.
+    #[arg(long, default_value = "master")]
+    default_branch: String,
+    /// Fresh default-branch tip at promotion time. Looked up from the repo if omitted.
+    #[arg(long)]
+    fresh_tip: Option<String>,
+    /// trusted_default_branch or untrusted_pr.
+    #[arg(long, default_value = "trusted_default_branch")]
+    analyzer_provenance: String,
+    /// Set when --from/--to were overridden away from the event SHAs.
+    #[arg(long)]
+    sha_override: bool,
+    /// trusted_default_branch, pull_request, or untrusted.
+    #[arg(long, default_value = "trusted_default_branch")]
+    workflow_source: String,
 }
 
 #[derive(Subcommand)]
@@ -105,28 +153,7 @@ enum Cmd {
         op: WorkflowOp,
     },
     /// Compare architecture findings across two Git SHAs (live graph snapshots).
-    Regression {
-        /// Primary repository checkout (history must contain --from and --to).
-        repo: PathBuf,
-        #[arg(long)]
-        store: PathBuf,
-        #[arg(long)]
-        name: String,
-        #[arg(long)]
-        from: String,
-        #[arg(long)]
-        to: String,
-        /// Repeatable `name=/path/to/peer` pinned at the peer checkout SHA.
-        #[arg(long = "peer")]
-        peers: Vec<String>,
-        #[arg(long, default_value = "auto")]
-        profile: String,
-        #[arg(long, default_value = "report")]
-        mode: String,
-        /// Write the machine-readable report to this path.
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
+    Regression(Box<RegressionCli>),
     /// Index twice (full + incremental no-op) and print validation metrics.
     Validate {
         repo: PathBuf,
@@ -776,17 +803,26 @@ fn run() -> codeintel::Result<()> {
             db.close()?;
             print_question_record(&repo_name, &id, rec, "deleted")
         })?,
-        Cmd::Regression {
-            repo,
-            store,
-            name,
-            from,
-            to,
-            peers,
-            profile,
-            mode,
-            out,
-        } => {
+        Cmd::Regression(cli) => {
+            let RegressionCli {
+                repo,
+                store,
+                name,
+                from,
+                to,
+                peers,
+                profile,
+                mode,
+                out,
+                baseline_dir,
+                event,
+                event_sha,
+                default_branch,
+                fresh_tip,
+                analyzer_provenance,
+                sha_override,
+                workflow_source,
+            } = *cli;
             let mode = match mode.as_str() {
                 "enforce" => codeintel::RegressionMode::Enforce,
                 "report" => codeintel::RegressionMode::Report,
@@ -815,6 +851,16 @@ fn run() -> codeintel::Result<()> {
                 peers: parsed_peers,
                 profile,
                 mode,
+                baseline: codeintel::regression::BaselineRequest {
+                    dir: baseline_dir,
+                    event,
+                    event_sha,
+                    default_branch,
+                    fresh_tip,
+                    analyzer_provenance,
+                    sha_override,
+                    workflow_source,
+                },
             })?;
             let json = serde_json::to_string_pretty(&report)?;
             if let Some(path) = out {
