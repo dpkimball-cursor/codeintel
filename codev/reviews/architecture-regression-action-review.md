@@ -62,3 +62,42 @@
 1. The Foreman example triggers on every PR despite the fork warning. Gate the job before scheduling product-ci and guard the reusable job too. Demonstrate a fork skips and an eligible same-repo PR runs.
 2. dpk-ci accepts arbitrary analyzer_ref while unconditionally asserting trusted_default_branch. Pin the reviewed analyzer in the trusted workflow or verify it against an approved source before building. Caller-selected arbitrary revisions cannot supply trusted enforcement.
 3. Both workflows restore a single latest prefix match and save the whole directory even after rejected promotion. A late run that restored A before B was saved can finish last and hide B from subsequent restores. Persist only successful promotions and select by authoritative default-branch tip from trusted runs. Test overlapping A/B completions and rejection without losing access to B. Keep D closed.
+
+## I-4 round 2 · ca70f55 · Claude (Sonnet 4.6)
+
+**PASS** · Reviewed CodeIntel `ca70f55` and dpk-ci `6287085`. All three round-1 findings are resolved. D may start.
+
+**Tests run independently (offline, against committed Cargo.lock bindb 0.1.2 / pin 40730ea1):**
+
+- `cargo test --offline --test regression_i4` — 2 tests pass (`fork_pull_request_skips_and_same_repo_pull_request_runs`, `overlapping_tip_caches_keep_b_after_late_rejected_a`)
+- `cargo test --offline --test regression` — 9 tests pass
+- `cargo test --offline --test regression_baseline` — 8 tests pass
+- `cargo test --offline --test regression_action` — 7 tests pass
+
+**Finding 1 — Fork gate: RESOLVED**
+
+`docs/examples/architecture-regression-foreman.yml` now carries `if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository` on the caller job, gating it before the dpk-ci reusable workflow schedules `product-ci`. The dpk-ci `compare` job carries the same guard directly. The CodeIntel pilot correctly omits the guard: it runs on `ubuntu-latest` (GitHub-hosted, not product-ci) per spec. `regression_i4::fork_pull_request_skips_and_same_repo_pull_request_runs` checks the logic, verifies the Foreman example YAML string, and conditionally verifies the dpk-ci workflow when the sibling repo is present — it was present and all assertions passed.
+
+**Finding 2 — Analyzer pin: RESOLVED**
+
+The `analyzer_ref` input is removed from dpk-ci. The CodeIntel checkout step hard-codes `ref: 3892f163ca5c6d99a39f759b3215438e4a1b98f7`. `analyzer-provenance: trusted_default_branch` is unconditionally set, which is correct now that fork PRs skip the job before that step runs. `regression_i4` asserts `!text.contains("analyzer_ref")`, `text.contains("ref: 3892f163ca5c6d99a39f759b3215438e4a1b98f7")`, and `text.contains("runs-on: product-ci")` — all pass.
+
+**Pre-Deploy requirement (not blocking I-4):** The pinned SHA `3892f163` is the round-1 I-4 submit. The CLI binary is unchanged in round 2, so this is a safe pin for the binary. Before D, advance the pin in dpk-ci to the final I-4 PASS SHA (`ca70f55` or whichever SHA `make b` is recorded at) and update the matching assertion in `regression_i4.rs`.
+
+**Finding 3 — Cache keys: RESOLVED**
+
+Both workflows now resolve the fresh default-branch tip via `git ls-remote origin refs/heads/master` (pilot) or via the event payload `repository.default_branch` (dpk-ci, generalised for the caller repo). The restore key uses `${{ steps.tip.outputs.sha }}-` as the prefix — tip-scoped, not unbounded. The unscoped `architecture-regression-baseline-codeintel-master-` prefix is gone. Save is conditional on `steps.promotion.outputs.promoted == 'true'` in both workflows. `regression_i4::overlapping_tip_caches_keep_b_after_late_rejected_a` models the A/B overlap scenario in memory, verifies late-rejected A cannot overwrite B, and asserts the pilot YAML directly for the tip-scoped prefix and the promotion condition — passes.
+
+**Spec integration checks:**
+
+- Permissions: `contents: read` on pilot, dpk-ci, and Foreman example ✓
+- Bindb pin: `40730ea18571f2e1ba8cc9e9c7be635a33351a37` present in pilot and dpk-ci ✓
+- Cargo.lock at `ca70f55`: bindb 0.1.2 matches the CI pin ✓
+- Report-only pilot: `mode: report` in the pilot job; provenance expression marks push-to-master as `trusted_default_branch` and all PRs as `untrusted_pr` ✓
+- dpk-ci catalog entry in `docs/reusable-workflows.md`: documents fork gate, hardcoded pin, tip-keyed restore, and promotion-only save ✓
+
+**Hosted artifact download:** Still not demonstrated. This feature branch has not been merged to master and no PR has been opened, so GitHub will not register the new workflow for hosted runs. Per I-3 round 3, this is carried to D and is not an I-4 defect.
+
+**actionlint:** `runs-on: product-ci` in the dpk-ci reusable workflow produces the same custom-label diagnostic as before. This is a known advisory consistent with every other dpk-ci self-hosted workflow. Not a defect.
+
+**dpk-ci verdict:** Covered here. `6287085` is clean — `analyzer_ref` removed, fork gate added, tip-keyed cache applied. No separate dpk-ci review file needed.
