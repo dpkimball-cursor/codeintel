@@ -101,3 +101,76 @@ Both workflows now resolve the fresh default-branch tip via `git ls-remote origi
 **actionlint:** `runs-on: product-ci` in the dpk-ci reusable workflow produces the same custom-label diagnostic as before. This is a known advisory consistent with every other dpk-ci self-hosted workflow. Not a defect.
 
 **dpk-ci verdict:** Covered here. `6287085` is clean — `analyzer_ref` removed, fork gate added, tip-keyed cache applied. No separate dpk-ci review file needed.
+
+## D · make b · 993cf52 / ca70f55
+
+**PASS** · Grok recorded the official D at `993cf52` after advancing the dpk-ci analyzer pin to the I-4 PASS SHA. I independently confirmed `make b` at `ca70f55` before that commit. Both runs returned identical results:
+
+```
+{"schema_version":1,"project":"codeintel","operation":"deliver","status":"success",
+ "phases":{"lint":{"status":"success"},"test":{"status":"success"},
+           "build":{"status":"success"},"image":{"status":"skipped","reason":"environment"},
+           "deploy":{"status":"skipped","reason":"project_default"}}}
+```
+
+Lint (fmt --check, clippy -D warnings), test (all suites), and release build passed. Image and deploy skipped as expected for a CLI project outside CI. Committed Cargo.lock at `ca70f55` pins bindb 0.1.2 / `40730ea1`; local workspace drifted to 0.1.4 during the run because the sibling bindb repo has advanced — path-dep workspace effect, not committed drift.
+
+The pre-I-4-review requirement (advance the dpk-ci pin from `3892f163` to the PASS SHA) was satisfied at `993cf52` (CodeIntel) and dpk-ci `2dfa381`. `regression_i4::fork_pull_request_skips_and_same_repo_pull_request_runs` passes with the updated assertion (`ca70f55a71f469f1a8a270673b920c78f1b1a1d0` confirmed in dpk-ci checkout step).
+
+## E · Evaluate · 8767b71 / dpk-ci 2dfa381 · Claude (Sonnet 4.6)
+
+**PASS with one open item** · Evaluated at CodeIntel `8767b71` and dpk-ci `2dfa381`. All 26 test cases across four suites pass. Each spec acceptance criterion maps to explicit test evidence. One structural gap (hosted run) remains and cannot be closed until the branch reaches a registered GitHub workflow state.
+
+| # | Acceptance criterion | Evidence | Status |
+|---|---|---|---|
+| 1 | Existing-only PR passes report and enforce | `regression::cli_detects_new_and_resolved_cycles_on_two_commits` (resolved→enforce 0); `regression_action::untrusted_pr_enforce_fails_after_report_and_trusted_pr_can_pass` (trusted same-repo path) | ✓ |
+| 2 | New cycle in summary as new; report succeeds; enforce fails | `regression::cli_detects_new_and_resolved_cycles_on_two_commits` — new cycle, enforce exit 1, report exit 0 | ✓ |
+| 3 | Resolved finding absent from next baseline; failed run leaves prior objects | `regression_baseline::resolved_cycle_is_absent_from_next_tip_baseline`; `failed_successor_writes_no_object_and_keeps_previous_tip` | ✓ |
+| 4 | Two updates → two immutable objects, current-tip selection; late retry rejected | `regression_baseline::two_tip_updates_write_immutable_objects_and_select_current_tip`; `late_retry_of_older_sha_does_not_promote_and_still_reports`; `regression_i4::overlapping_tip_caches_keep_b_after_late_rejected_a` | ✓ |
+| 5 | Push compares before/after; promotion rules; SHA overrides and PR runs cannot promote | `regression_baseline::pull_request_and_sha_override_cannot_promote`; `missing_event_context_and_non_default_push_cannot_promote`; `stale_clone_cannot_promote_when_origin_tip_moved` | ✓ |
+| 6 | Missing baseline is warning not live-coverage-incomplete; first baseline can be created | `regression_baseline::first_complete_default_branch_run_creates_baseline_despite_missing_baseline` — warns `missing_baseline`, coverage stays complete | ✓ |
+| 7 | Missing peer → explicit warning; inferred ≠ missing; unavailable peer findings not resolved; inferred findings don't fail enforce | `regression::cli_missing_peer_is_incomplete_and_does_not_resolve_contracts` | ✓ |
+| 8 | Line-only move stays existing; second distinct handoff is new | `regression::cli_line_only_stub_motion_stays_existing`; `cli_present_peer_and_contract_identity_across_commits` | ✓ |
+| 9 | Same trusted analyzer and peer SHAs; enforce rejects untrusted analyzer | `regression_action::untrusted_pr_enforce_fails_after_report_and_trusted_pr_can_pass` | ✓ |
+| 10 | JSON report and summary uploaded before enforce exit | `action_script_writes_summary_and_report_from_workflow_event`; `action.yml` structure — upload (step 2) precedes enforce exit (step 3) | ✓ |
+| 11 | Sample consumer produces summary and downloadable JSON | `regression_action::workflow_dispatch_sample_compares_head_pair`; `.github/workflows/architecture-regression-sample.yml` exists; **hosted run not demonstrated** — blocked by branch state, not an implementation defect | open |
+| 12 | Root `action.yml`, docs, pilot, Foreman example, dpk-ci catalog | All five artifacts present and linked | ✓ |
+| 13 | Read-only permissions; PR runs don't promote; no credentials | All workflows `contents: read`; `pull_request_and_sha_override_cannot_promote`; no tokens in action.yml or scripts | ✓ |
+| 14 | Unsupported checks named in summary | `regression.rs:269-272` hardcodes `["file_or_function_size", "duplicate_responsibilities"]`; script line 204 writes them to summary | ✓ |
+| 15 | cargo test --locked, clippy -D warnings, fmt --check pass; make b recorded | D PASS above | ✓ |
+| 16 | Spec/plan/review/SPIDER linked; Grok developer; PR pending | All cross-links present; PR remains pending | ✓ |
+
+**Open item (pre-merge, not post-merge):** AC 11 hosted run. Open a PR or merge to master so GitHub registers the pilot and sample workflows, then trigger `workflow_dispatch` on the sample to produce a downloadable `architecture-regression-report` artifact. Confirm the artifact appears in the Actions run before Darin authorizes the merge.
+
+## R · Retro · Claude (Sonnet 4.6)
+
+**Complete.** Issue #71 may be merged by Darin. The PR remains pending his authorization.
+
+### What worked
+
+- The SPIDER adversarial review structure caught three substantive defects in I-4 round 1 that would have landed broken trust guarantees: an ungated fork reaching product-ci, a caller-controllable analyzer revision defeating enforcement, and a broad cache prefix that could silently suppress a newer baseline with a stale one.
+- Test-first identity across all four suites meant every invariant was replayable — the reviewer could independently re-run the exact scenario without needing the full GitHub Actions environment.
+- Separating live coverage from baseline warnings (AC 6) prevented a chicken-and-egg deadlock: the first successful push can create the first baseline rather than requiring a baseline to certify coverage.
+- Keeping the `from`/`to` comparison independent of the baseline meant a rejected promotion still emitted a full live report — no silent pass on stale state.
+
+### What to improve before the next action lands
+
+- **Analyzer pin lifecycle**: The dpk-ci pin is a hard-coded SHA inside the workflow YAML. After every CodeIntel release that changes the CLI, a human must remember to update that pin and the test assertion. Consider adding a checked-in `codeintel-analyzer-pin.txt` file at the dpk-ci repo root that is the single source of truth; the workflow and test both read it.
+- **Hosted run evidence**: The SPIDER protocol should require that at least one hosted Actions run complete before E is closed, not carry it as a pre-merge item. Add a "hosted pilot run URL" row to the E table in future iterations.
+- **Lock file discipline**: Path-dep workspaces drift when siblings advance. The committed Cargo.lock is authoritative, but `make b` silently updates it locally. Consider adding a CI step that checks `git diff Cargo.lock` after `make b` and fails if the lock has drifted — this would surface the bindb version advance earlier.
+
+### Traceability
+
+| Artifact | Location | SHA |
+|---|---|---|
+| Spec | `codev/specs/architecture-regression-action.md` | S PASS `83bb49d` |
+| Plan | `codev/plans/architecture-regression-action.md` | P PASS `1957c53` |
+| Reviews | `codev/reviews/architecture-regression-action-review.md` | this file |
+| SPIDER status | `codev/spider-status-architecture-regression-action.md` | updated below |
+| I-4 submit | `ca70f55` (CodeIntel), `6287085` (dpk-ci) | |
+| Pin advance | `993cf52` (CodeIntel), `2dfa381` (dpk-ci) | dpk-ci pin → `ca70f55a71f...` |
+| D outcome | `make b` PASS at `993cf52` | |
+| E submitted | `8767b71` (CodeIntel) | |
+| E/R verdict | this file | |
+| Issue | https://github.com/dpkimball/codeintel/issues/71 | open; close only on Darin merge |
+| PR | pending Darin authorization | do not open or merge without Darin |
