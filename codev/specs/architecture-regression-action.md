@@ -26,11 +26,11 @@ Git remains the source of truth. bindb is the derived semantic graph. This actio
 | Phase | Status | Evidence |
 |-------|--------|----------|
 | **S — Specify** | PASS | S round 2 PASS at `83bb49d` / review `0cc524d` |
-| **P — Plan** | submitted | `codev/plans/architecture-regression-action.md`; awaiting independent review |
-| **I — Implement** | blocked | |
-| **D — Deploy** | blocked | `make b` in `codeintel/` after implementation |
-| **E — Evaluate** | blocked | independent evaluation against this spec |
-| **R — Retro** | blocked | issue stays open until AC met and Darin merges |
+| **P — Plan** | PASS | P round 1 PASS at `1957c53` / review `e14a649` |
+| **I — Implement** | PASS | I-4 round 2 PASS at `ca70f55` / review `fa89648` |
+| **D — Deploy** | PASS | `make b` success at `993cf52` |
+| **E — Evaluate** | PASS (open item) | Independent E PASS at `8767b71` / review `b0764c9`; hosted run still undemonstrated |
+| **R — Retro** | submitted | `codev/retros/architecture-regression-action.md`; awaiting independent review |
 | **PR** | pending | do not open or merge without Darin authorization |
 
 Reviewer findings are expected under `codev/reviews/`. Silence is not PASS. Do not self-approve. Do not advance on silence.
