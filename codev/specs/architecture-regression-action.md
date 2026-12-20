@@ -4,7 +4,7 @@ description: >-
   Reusable CodeIntel GitHub Action that compares architecture findings across
   pull-request and default-branch revisions, reports new vs existing debt, and
   advances a trusted baseline only after a successful default-branch analysis.
-status: draft
+status: approved
 github_issue: https://github.com/dpkimball/codeintel/issues/71
 category: specs
 spec_id: architecture-regression-action
@@ -25,8 +25,8 @@ Git remains the source of truth. bindb is the derived semantic graph. This actio
 
 | Phase | Status | Evidence |
 |-------|--------|----------|
-| **S — Specify** | resubmitted | S round 1 REQUEST CHANGES at `779a8a6`; this revision addresses those three contracts |
-| **P — Plan** | blocked | S must PASS first |
+| **S — Specify** | PASS | S round 2 PASS at `83bb49d` / review `0cc524d` |
+| **P — Plan** | submitted | `codev/plans/architecture-regression-action.md`; awaiting independent review |
 | **I — Implement** | blocked | |
 | **D — Deploy** | blocked | `make b` in `codeintel/` after implementation |
 | **E — Evaluate** | blocked | independent evaluation against this spec |
@@ -236,12 +236,18 @@ GitHub cache entries cannot be overwritten under one fixed key. Storage is there
 - Selection reads the set of promoted objects and chooses the unique entry whose `to_sha` equals the **current default-branch tip** at selection time, produced by a default-branch `push` run, with complete live coverage, trusted analyzer provenance, and no SHA overrides.
 - If several candidates exist for that tip (retry), select the newest successful complete run. Older SHAs remain stored but are not trusted while they are not the tip.
 
+The event SHA (`github.sha` on the push) is immutable for that run. Promotion also performs a **fresh lookup** of the current default-branch ref at promotion time (`git ls-remote` or the GitHub refs API). The event value alone cannot reject a late retry: a delayed job still has the old event SHA, and only the fresh tip lookup shows that the branch has moved.
+
+Prior promoted objects are selected from a **trusted workflow source**: successful default-branch runs of this check, not pull-request caches and not artifacts from untrusted workflow files.
+
 Promotion rules (all must hold):
 
 1. Event is `push` to the repository's actual default branch.
-2. Analyzed `to_sha` equals that event's default-branch tip (`github.sha` on that push). A SHA override, a non-tip SHA, or a late retry of an older SHA must not promote.
+2. Analyzed `to_sha` equals the event SHA **and** equals the freshly looked-up default-branch tip. A SHA override, a non-tip SHA, or a late retry of an older SHA must not promote.
 3. Live coverage is complete. Analyzer provenance is trusted.
 4. The run is not a `pull_request` run and must not read a PR-scoped cache as a promotion source.
+
+A rejected promotion must not suppress the live from/to comparison or the uploaded report.
 
 Out-of-order and failure:
 
