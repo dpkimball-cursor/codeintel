@@ -28,6 +28,16 @@ fn sha(dir: &Path) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
+fn attach_origin(repo: &Path, origin: &Path) {
+    git(origin, &["init", "--bare", "-b", "master"]);
+    git(repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    git(repo, &["push", "-u", "origin", "master"]);
+}
+
+fn push_master(repo: &Path) {
+    git(repo, &["push", "origin", "master"]);
+}
+
 fn write_acyclic(root: &Path) {
     fs::write(
         root.join("Cargo.toml"),
@@ -135,8 +145,14 @@ fn promote_args<'a>(
         "push",
         "--event-sha",
         to,
+        "--event-ref",
+        "refs/heads/master",
         "--default-branch",
         "master",
+        "--analyzer-provenance",
+        "trusted_default_branch",
+        "--workflow-source",
+        "trusted_default_branch",
     ]
 }
 
@@ -152,6 +168,8 @@ fn first_complete_default_branch_run_creates_baseline_despite_missing_baseline()
     git(repo.path(), &["add", "-A"]);
     git(repo.path(), &["commit", "-m", "v2"]);
     let sha2 = sha(repo.path());
+    let origin = tempfile::tempdir().unwrap();
+    attach_origin(repo.path(), origin.path());
 
     let store = tempfile::tempdir().unwrap();
     let baseline = tempfile::tempdir().unwrap();
@@ -190,25 +208,26 @@ fn two_tip_updates_write_immutable_objects_and_select_current_tip() {
     git(repo.path(), &["add", "-A"]);
     git(repo.path(), &["commit", "-m", "v2"]);
     let sha2 = sha(repo.path());
-    fs::write(repo.path().join("README.md"), "three\n").unwrap();
-    git(repo.path(), &["add", "-A"]);
-    git(repo.path(), &["commit", "-m", "v3"]);
-    let sha3 = sha(repo.path());
+    let origin = tempfile::tempdir().unwrap();
+    attach_origin(repo.path(), origin.path());
 
     let baseline = tempfile::tempdir().unwrap();
     let store1 = tempfile::tempdir().unwrap();
-    let args = promote_args(
+    let first = promote_args(
         repo.path().to_str().unwrap(),
         store1.path().to_str().unwrap(),
         baseline.path().to_str().unwrap(),
         &sha1,
         &sha2,
     );
-    // master is already at sha3; pin fresh tip to the analyzed SHA for the historical first promote.
-    let mut first = args.clone();
-    first.extend(["--fresh-tip", &sha2]);
     let (_code, report) = run_cli(&first);
     assert_eq!(report["promotion"], "promoted", "{report}");
+
+    fs::write(repo.path().join("README.md"), "three\n").unwrap();
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-m", "v3"]);
+    let sha3 = sha(repo.path());
+    push_master(repo.path());
 
     let store2 = tempfile::tempdir().unwrap();
     let args = promote_args(
@@ -249,6 +268,8 @@ fn failed_successor_writes_no_object_and_keeps_previous_tip() {
     git(repo.path(), &["add", "-A"]);
     git(repo.path(), &["commit", "-m", "v2"]);
     let sha2 = sha(repo.path());
+    let origin = tempfile::tempdir().unwrap();
+    attach_origin(repo.path(), origin.path());
 
     let baseline = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
@@ -267,6 +288,7 @@ fn failed_successor_writes_no_object_and_keeps_previous_tip() {
     git(repo.path(), &["add", "-A"]);
     git(repo.path(), &["commit", "-m", "v3 cycle"]);
     let sha3 = sha(repo.path());
+    push_master(repo.path());
     let store_file = tempfile::NamedTempFile::new().unwrap();
     let fail_args = [
         "regression",
@@ -287,8 +309,14 @@ fn failed_successor_writes_no_object_and_keeps_previous_tip() {
         "push",
         "--event-sha",
         &sha3,
+        "--event-ref",
+        "refs/heads/master",
         "--default-branch",
         "master",
+        "--analyzer-provenance",
+        "trusted_default_branch",
+        "--workflow-source",
+        "trusted_default_branch",
     ];
     let (_code, report) = run_cli(&fail_args);
     assert_eq!(report["live_coverage"], "incomplete", "{report}");
@@ -311,23 +339,26 @@ fn late_retry_of_older_sha_does_not_promote_and_still_reports() {
     git(repo.path(), &["add", "-A"]);
     git(repo.path(), &["commit", "-m", "v2"]);
     let sha2 = sha(repo.path());
-    fs::write(repo.path().join("README.md"), "three\n").unwrap();
-    git(repo.path(), &["add", "-A"]);
-    git(repo.path(), &["commit", "-m", "v3"]);
-    let sha3 = sha(repo.path());
+    let origin = tempfile::tempdir().unwrap();
+    attach_origin(repo.path(), origin.path());
 
     let baseline = tempfile::tempdir().unwrap();
     let store1 = tempfile::tempdir().unwrap();
-    let mut first = promote_args(
+    let first = promote_args(
         repo.path().to_str().unwrap(),
         store1.path().to_str().unwrap(),
         baseline.path().to_str().unwrap(),
         &sha1,
         &sha2,
     );
-    first.extend(["--fresh-tip", &sha2]);
     let (_code, report) = run_cli(&first);
     assert_eq!(report["promotion"], "promoted", "{report}");
+
+    fs::write(repo.path().join("README.md"), "three\n").unwrap();
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-m", "v3"]);
+    let sha3 = sha(repo.path());
+    push_master(repo.path());
 
     let store2 = tempfile::tempdir().unwrap();
     let second = promote_args(
@@ -360,8 +391,16 @@ fn late_retry_of_older_sha_does_not_promote_and_still_reports() {
         "push",
         "--event-sha",
         &sha2,
+        "--event-ref",
+        "refs/heads/master",
         "--default-branch",
         "master",
+        "--analyzer-provenance",
+        "trusted_default_branch",
+        "--workflow-source",
+        "trusted_default_branch",
+        "--fresh-tip",
+        &sha2,
     ];
     let (code, report) = run_cli(&retry);
     assert_eq!(
@@ -399,6 +438,8 @@ fn pull_request_and_sha_override_cannot_promote() {
     git(repo.path(), &["add", "-A"]);
     git(repo.path(), &["commit", "-m", "v2"]);
     let sha2 = sha(repo.path());
+    let origin = tempfile::tempdir().unwrap();
+    attach_origin(repo.path(), origin.path());
 
     let baseline = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
@@ -421,6 +462,8 @@ fn pull_request_and_sha_override_cannot_promote() {
         "pull_request",
         "--event-sha",
         &sha2,
+        "--event-ref",
+        "refs/pull/1/merge",
         "--default-branch",
         "master",
         "--workflow-source",
@@ -453,8 +496,14 @@ fn pull_request_and_sha_override_cannot_promote() {
         "push",
         "--event-sha",
         &sha2,
+        "--event-ref",
+        "refs/heads/master",
         "--default-branch",
         "master",
+        "--analyzer-provenance",
+        "trusted_default_branch",
+        "--workflow-source",
+        "trusted_default_branch",
         "--sha-override",
     ];
     let (_code, report) = run_cli(&override_args);
@@ -476,22 +525,25 @@ fn resolved_cycle_is_absent_from_next_tip_baseline() {
     git(repo.path(), &["add", "-A"]);
     git(repo.path(), &["commit", "-m", "cycle"]);
     let sha2 = sha(repo.path());
-    write_acyclic(repo.path());
-    git(repo.path(), &["add", "-A"]);
-    git(repo.path(), &["commit", "-m", "resolved"]);
-    let sha3 = sha(repo.path());
+    let origin = tempfile::tempdir().unwrap();
+    attach_origin(repo.path(), origin.path());
 
     let baseline = tempfile::tempdir().unwrap();
     let store1 = tempfile::tempdir().unwrap();
-    let mut first = promote_args(
+    let first = promote_args(
         repo.path().to_str().unwrap(),
         store1.path().to_str().unwrap(),
         baseline.path().to_str().unwrap(),
         &sha1,
         &sha2,
     );
-    first.extend(["--fresh-tip", &sha2]);
     let (_code, report) = run_cli(&first);
+
+    write_acyclic(repo.path());
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-m", "resolved"]);
+    let sha3 = sha(repo.path());
+    push_master(repo.path());
     assert_eq!(report["promotion"], "promoted", "{report}");
     let cycle_object = load_baseline(&baseline_files(baseline.path())[0]);
     let findings = cycle_object["findings"].as_array().unwrap();
@@ -518,4 +570,150 @@ fn resolved_cycle_is_absent_from_next_tip_baseline() {
         "resolved cycle must be absent from the next tip baseline: {:?}",
         selected.findings
     );
+}
+
+#[test]
+fn stale_clone_cannot_promote_when_origin_tip_moved() {
+    let origin_work = tempfile::tempdir().unwrap();
+    git(origin_work.path(), &["init", "-b", "master"]);
+    write_acyclic(origin_work.path());
+    git(origin_work.path(), &["add", "-A"]);
+    git(origin_work.path(), &["commit", "-m", "A"]);
+    let sha_a = sha(origin_work.path());
+    fs::write(origin_work.path().join("README.md"), "B\n").unwrap();
+    git(origin_work.path(), &["add", "-A"]);
+    git(origin_work.path(), &["commit", "-m", "B"]);
+    let sha_b = sha(origin_work.path());
+
+    let origin = tempfile::tempdir().unwrap();
+    attach_origin(origin_work.path(), origin.path());
+
+    let clone = tempfile::tempdir().unwrap();
+    git(
+        clone.path(),
+        &["clone", origin.path().to_str().unwrap(), "repo"],
+    );
+    let clone_repo = clone.path().join("repo");
+
+    fs::write(origin_work.path().join("README.md"), "C\n").unwrap();
+    git(origin_work.path(), &["add", "-A"]);
+    git(origin_work.path(), &["commit", "-m", "C"]);
+    let sha_c = sha(origin_work.path());
+    push_master(origin_work.path());
+
+    let remote_tip = Command::new("git")
+        .args([
+            "ls-remote",
+            origin.path().to_str().unwrap(),
+            "refs/heads/master",
+        ])
+        .output()
+        .unwrap();
+    let listed = String::from_utf8_lossy(&remote_tip.stdout);
+    assert!(listed.starts_with(&sha_c), "{listed}");
+
+    let store = tempfile::tempdir().unwrap();
+    let baseline = tempfile::tempdir().unwrap();
+    let args = promote_args(
+        clone_repo.to_str().unwrap(),
+        store.path().to_str().unwrap(),
+        baseline.path().to_str().unwrap(),
+        &sha_a,
+        &sha_b,
+    );
+    let (code, report) = run_cli(&args);
+    assert_eq!(code, 0, "stale clone must still emit live JSON: {report}");
+    assert_eq!(report["from_sha"], sha_a);
+    assert_eq!(report["to_sha"], sha_b);
+    assert_eq!(report["live_coverage"], "complete");
+    assert_eq!(report["promotion"], "rejected", "{report}");
+    let reasons = report["promotion_reasons"].as_array().unwrap();
+    assert!(
+        reasons.iter().any(|r| r == "not_fresh_tip"),
+        "ls-remote tip C must reject B: {reasons:?}"
+    );
+    assert!(baseline_files(baseline.path()).is_empty());
+}
+
+#[test]
+fn missing_event_context_and_non_default_push_cannot_promote() {
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-b", "master"]);
+    write_acyclic(repo.path());
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-m", "v1"]);
+    let sha1 = sha(repo.path());
+    fs::write(repo.path().join("README.md"), "two\n").unwrap();
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-m", "v2"]);
+    let sha2 = sha(repo.path());
+    let origin = tempfile::tempdir().unwrap();
+    attach_origin(repo.path(), origin.path());
+
+    let store = tempfile::tempdir().unwrap();
+    let baseline = tempfile::tempdir().unwrap();
+    let missing = [
+        "regression",
+        repo.path().to_str().unwrap(),
+        "--store",
+        store.path().to_str().unwrap(),
+        "--name",
+        "demo",
+        "--from",
+        &sha1,
+        "--to",
+        &sha2,
+        "--mode",
+        "report",
+        "--baseline-dir",
+        baseline.path().to_str().unwrap(),
+    ];
+    let (code, report) = run_cli(&missing);
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(report["live_coverage"], "complete");
+    assert_eq!(report["promotion"], "rejected", "{report}");
+    let reasons = report["promotion_reasons"].as_array().unwrap();
+    assert!(
+        reasons.iter().any(|r| r == "missing_event_context"),
+        "{reasons:?}"
+    );
+    assert!(baseline_files(baseline.path()).is_empty());
+
+    let store2 = tempfile::tempdir().unwrap();
+    let feature = [
+        "regression",
+        repo.path().to_str().unwrap(),
+        "--store",
+        store2.path().to_str().unwrap(),
+        "--name",
+        "demo",
+        "--from",
+        &sha1,
+        "--to",
+        &sha2,
+        "--mode",
+        "report",
+        "--baseline-dir",
+        baseline.path().to_str().unwrap(),
+        "--event",
+        "push",
+        "--event-sha",
+        &sha2,
+        "--event-ref",
+        "refs/heads/feature",
+        "--default-branch",
+        "master",
+        "--analyzer-provenance",
+        "trusted_default_branch",
+        "--workflow-source",
+        "trusted_default_branch",
+    ];
+    let (_code, report) = run_cli(&feature);
+    assert_eq!(report["promotion"], "rejected", "{report}");
+    let reasons = report["promotion_reasons"].as_array().unwrap();
+    assert!(
+        reasons.iter().any(|r| r == "event_ref_mismatch"),
+        "{reasons:?}"
+    );
+    assert!(baseline_files(baseline.path()).is_empty());
 }

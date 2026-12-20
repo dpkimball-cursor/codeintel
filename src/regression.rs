@@ -47,31 +47,17 @@ pub struct RegressionRequest {
     pub baseline: BaselineRequest,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BaselineRequest {
     pub dir: Option<PathBuf>,
     pub event: String,
     pub event_sha: Option<String>,
+    pub event_ref: Option<String>,
     pub default_branch: String,
     pub fresh_tip: Option<String>,
     pub analyzer_provenance: String,
     pub sha_override: bool,
     pub workflow_source: String,
-}
-
-impl Default for BaselineRequest {
-    fn default() -> Self {
-        Self {
-            dir: None,
-            event: "push".into(),
-            event_sha: None,
-            default_branch: "master".into(),
-            fresh_tip: None,
-            analyzer_provenance: "trusted_default_branch".into(),
-            sha_override: false,
-            workflow_source: "trusted_default_branch".into(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -293,13 +279,17 @@ fn apply_baseline(req: &RegressionRequest, report: &mut RegressionReport) -> Res
     };
     fs::create_dir_all(dir)?;
 
-    let fresh_tip = match req.baseline.fresh_tip.clone() {
-        Some(tip) => tip,
-        None => lookup_branch_tip(&req.repo, &req.baseline.default_branch).unwrap_or_default(),
+    let remote = lookup_remote_default_tip(&req.repo);
+    let (remote_branch, fresh_tip) = match &remote {
+        Ok((branch, tip)) => (branch.clone(), tip.clone()),
+        Err(_) => (String::new(), String::new()),
     };
-    if let Some(selected) =
-        select_baseline(dir, &req.name, &req.baseline.default_branch, &fresh_tip)?
-    {
+    let selection_branch = if req.baseline.default_branch.is_empty() {
+        remote_branch.as_str()
+    } else {
+        req.baseline.default_branch.as_str()
+    };
+    if let Some(selected) = select_baseline(dir, &req.name, selection_branch, &fresh_tip)? {
         report.selected_baseline_sha = Some(selected.to_sha.clone());
         if selected.analyzer_version != report.analyzer_version {
             report
@@ -310,7 +300,7 @@ fn apply_baseline(req: &RegressionRequest, report: &mut RegressionReport) -> Res
         report.baseline_warnings.push("missing_baseline".into());
     }
 
-    let reasons = promotion_rejections(req, report, &fresh_tip);
+    let reasons = promotion_rejections(req, report, remote.as_ref().ok());
     if reasons.is_empty() {
         write_baseline(dir, req, report)?;
         report.promotion = "promoted".into();
@@ -326,9 +316,20 @@ fn apply_baseline(req: &RegressionRequest, report: &mut RegressionReport) -> Res
 fn promotion_rejections(
     req: &RegressionRequest,
     report: &RegressionReport,
-    fresh_tip: &str,
+    remote: Option<&(String, String)>,
 ) -> Vec<String> {
     let mut reasons = Vec::new();
+    let event_sha = req.baseline.event_sha.as_deref().unwrap_or("");
+    let event_ref = req.baseline.event_ref.as_deref().unwrap_or("");
+    if req.baseline.event.is_empty()
+        || event_sha.is_empty()
+        || event_ref.is_empty()
+        || req.baseline.default_branch.is_empty()
+        || req.baseline.analyzer_provenance.is_empty()
+        || req.baseline.workflow_source.is_empty()
+    {
+        reasons.push("missing_event_context".into());
+    }
     if req.baseline.event != "push" {
         reasons.push("not_default_branch_push".into());
     }
@@ -344,16 +345,23 @@ fn promotion_rejections(
     if report.live_coverage != "complete" {
         reasons.push("incomplete_coverage".into());
     }
-    let event_sha = req
-        .baseline
-        .event_sha
-        .clone()
-        .unwrap_or_else(|| report.to_sha.clone());
-    if report.to_sha != event_sha {
+    if event_sha.is_empty() || report.to_sha != event_sha {
         reasons.push("event_sha_mismatch".into());
     }
-    if fresh_tip.is_empty() || report.to_sha != fresh_tip {
-        reasons.push("not_fresh_tip".into());
+    match remote {
+        None => reasons.push("remote_tip_unavailable".into()),
+        Some((branch, tip)) => {
+            if !req.baseline.default_branch.is_empty() && req.baseline.default_branch != *branch {
+                reasons.push("default_branch_mismatch".into());
+            }
+            let expected_ref = format!("refs/heads/{branch}");
+            if !event_ref.is_empty() && event_ref != expected_ref {
+                reasons.push("event_ref_mismatch".into());
+            }
+            if tip.is_empty() || report.to_sha != *tip {
+                reasons.push("not_fresh_tip".into());
+            }
+        }
     }
     reasons
 }
@@ -425,16 +433,35 @@ pub fn select_baseline(
     Ok(best)
 }
 
-fn lookup_branch_tip(repo: &Path, branch: &str) -> Result<String> {
-    let out = git(
+fn lookup_remote_default_tip(repo: &Path) -> Result<(String, String)> {
+    let symref = git(repo, &["ls-remote", "--symref", "origin", "HEAD"])?;
+    let mut branch = String::new();
+    for line in symref.lines() {
+        if let Some(rest) = line.strip_prefix("ref: refs/heads/") {
+            branch = rest.split_whitespace().next().unwrap_or("").to_string();
+        }
+    }
+    if branch.is_empty() {
+        return Err(CodeintelError::Other(
+            "remote_tip_unavailable: origin HEAD symref missing".into(),
+        ));
+    }
+    let listed = git(
         repo,
-        &[
-            "rev-parse",
-            "--verify",
-            &format!("refs/heads/{branch}^{{commit}}"),
-        ],
+        &["ls-remote", "origin", &format!("refs/heads/{branch}")],
     )?;
-    Ok(out.trim().to_string())
+    let tip = listed
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if tip.is_empty() {
+        return Err(CodeintelError::Other(
+            "remote_tip_unavailable: origin default branch tip missing".into(),
+        ));
+    }
+    Ok((branch, tip))
 }
 
 fn sanitize(value: &str) -> String {

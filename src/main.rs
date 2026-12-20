@@ -47,26 +47,29 @@ struct RegressionCli {
     /// Directory of immutable per-SHA baseline objects.
     #[arg(long)]
     baseline_dir: Option<PathBuf>,
-    /// GitHub event name: push or pull_request.
-    #[arg(long, default_value = "push")]
+    /// GitHub event name: push or pull_request. Required with --baseline-dir.
+    #[arg(long, default_value = "")]
     event: String,
-    /// Immutable event SHA (`github.sha`). Defaults to --to.
+    /// Immutable event SHA (`github.sha`). Required with --baseline-dir.
     #[arg(long)]
     event_sha: Option<String>,
-    /// Default branch used for trusted baseline selection.
-    #[arg(long, default_value = "master")]
+    /// Event ref, for example refs/heads/master. Required with --baseline-dir.
+    #[arg(long)]
+    event_ref: Option<String>,
+    /// Default branch used for trusted baseline selection. Required with --baseline-dir.
+    #[arg(long, default_value = "")]
     default_branch: String,
-    /// Fresh default-branch tip at promotion time. Looked up from the repo if omitted.
+    /// Ignored for promotion. Tip authority is git ls-remote origin.
     #[arg(long)]
     fresh_tip: Option<String>,
-    /// trusted_default_branch or untrusted_pr.
-    #[arg(long, default_value = "trusted_default_branch")]
+    /// trusted_default_branch or untrusted_pr. Required with --baseline-dir.
+    #[arg(long, default_value = "")]
     analyzer_provenance: String,
     /// Set when --from/--to were overridden away from the event SHAs.
     #[arg(long)]
     sha_override: bool,
-    /// trusted_default_branch, pull_request, or untrusted.
-    #[arg(long, default_value = "trusted_default_branch")]
+    /// trusted_default_branch, pull_request, or untrusted. Required with --baseline-dir.
+    #[arg(long, default_value = "")]
     workflow_source: String,
 }
 
@@ -817,6 +820,7 @@ fn run() -> codeintel::Result<()> {
                 baseline_dir,
                 event,
                 event_sha,
+                event_ref,
                 default_branch,
                 fresh_tip,
                 analyzer_provenance,
@@ -855,6 +859,7 @@ fn run() -> codeintel::Result<()> {
                     dir: baseline_dir,
                     event,
                     event_sha,
+                    event_ref,
                     default_branch,
                     fresh_tip,
                     analyzer_provenance,
