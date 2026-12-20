@@ -55,13 +55,25 @@ jobs:
       - name: Prepare baseline directory
         run: mkdir -p "${{ runner.temp }}/codeintel-regression-baselines"
 
-      - name: Restore immutable baseline objects
+      - name: Resolve default-branch tip
+        id: tip
+        working-directory: codeintel
+        run: |
+          set -euo pipefail
+          tip="$(git ls-remote origin refs/heads/master | awk '{print $1}')"
+          if [[ -z "$tip" ]]; then
+            echo "default-branch tip lookup failed" >&2
+            exit 1
+          fi
+          echo "sha=$tip" >> "$GITHUB_OUTPUT"
+
+      - name: Restore tip baseline object
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/codeintel-regression-baselines
-          key: architecture-regression-baseline-codeintel-master-${{ github.sha }}-${{ github.run_id }}
+          key: architecture-regression-baseline-codeintel-master-${{ steps.tip.outputs.sha }}-${{ github.run_id }}
           restore-keys: |
-            architecture-regression-baseline-codeintel-master-
+            architecture-regression-baseline-codeintel-master-${{ steps.tip.outputs.sha }}-
 
       - name: Compare architecture findings
         uses: ./codeintel
@@ -73,9 +85,19 @@ jobs:
           analyzer-provenance: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'trusted_default_branch' || 'untrusted_pr' }}
           codeintel-bin: codeintel/target/release/codeintel
 
-      - name: Save new immutable baseline object
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+      - name: Read promotion result
+        id: promotion
+        run: |
+          set -euo pipefail
+          python3 - "${{ runner.temp }}/architecture-regression-report.json" >> "$GITHUB_OUTPUT" <<'PY'
+          import json, sys
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          print("promoted=" + ("true" if report.get("promotion") == "promoted" else "false"))
+          PY
+
+      - name: Save successful tip promotion
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.promotion.outputs.promoted == 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/codeintel-regression-baselines
-          key: architecture-regression-baseline-codeintel-master-${{ github.sha }}-${{ github.run_id }}
+          key: architecture-regression-baseline-codeintel-master-${{ steps.tip.outputs.sha }}-${{ github.run_id }}

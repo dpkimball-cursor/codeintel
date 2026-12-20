@@ -1,8 +1,9 @@
 # Foreman example caller. This file is documentation only.
 # Do not wire it into Foreman product workflows in this slice.
 #
-# Private callers must not attach the dpk-ci reusable workflow to untrusted
-# pull_request events from forks. The reusable workflow runs on product-ci.
+# The job is gated before the reusable workflow is called. Fork pull requests
+# skip and never schedule product-ci. The reusable workflow repeats the same
+# guard.
 name: Architecture regression (Foreman example)
 
 on:
@@ -16,6 +17,7 @@ permissions:
 
 jobs:
   architecture-regression:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     uses: dpkimball/dpk-ci/.github/workflows/architecture-regression.yml@master
     with:
       name: foreman

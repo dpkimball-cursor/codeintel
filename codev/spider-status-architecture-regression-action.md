@@ -13,7 +13,7 @@ Product owner: Darin
 |-------|--------|---------------|----------|
 | S — Specify | **PASS** | Independent reviewer PASS | S round 2 PASS at `83bb49d` / review `0cc524d` |
 | P — Plan | **PASS** | Independent reviewer PASS | P round 1 PASS at `1957c53` / review `e14a649` |
-| I — Implement | **I-4 submitted** | Reviewer PASS for I-4 | I-3 PASS at `ea07726` / review `afd841c`; pilot, dpk-ci workflow, Foreman example |
+| I — Implement | **I-4 resubmitted** | Reviewer PASS for I-4 | I-4 r1 REQUEST CHANGES at `70ce27b`; fork gate, pinned analyzer, tip-keyed baseline cache |
 | D — Deploy | blocked | `make b` recorded | |
 | E — Evaluate | blocked | Formal verdict vs spec | |
 | R — Retro | blocked | Lessons, traceability, closure rules | issue #71 stays open until merge |
