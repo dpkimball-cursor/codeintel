@@ -28,9 +28,13 @@ inputs:
     required: false
     default: auto
   peers:
-    description: Comma-separated name=path peer checkouts pinned at their current SHA.
+    description: Newline-separated name=path peer checkouts pinned at their current SHA.
     required: false
     default: ""
+  analyzer-provenance:
+    description: trusted_default_branch when the analyzer was built from the trusted default-branch source; otherwise untrusted_pr.
+    required: false
+    default: untrusted_pr
   from:
     description: Optional from SHA override. Overrides cannot promote a baseline.
     required: false
@@ -60,6 +64,7 @@ runs:
         INPUT_PEERS: ${{ inputs.peers }}
         INPUT_FROM: ${{ inputs.from }}
         INPUT_TO: ${{ inputs.to }}
+        INPUT_ANALYZER_PROVENANCE: ${{ inputs.analyzer-provenance }}
         INPUT_REPORT: ${{ runner.temp }}/architecture-regression-report.json
         INPUT_STATUS_FILE: ${{ runner.temp }}/architecture-regression-status
       run: bash "${{ github.action_path }}/scripts/architecture-regression-action.sh"
@@ -75,8 +80,8 @@ runs:
       shell: bash
       run: |
         status_file="${{ runner.temp }}/architecture-regression-status"
-        status=0
-        if [[ -f "$status_file" ]]; then
-          status="$(cat "$status_file")"
+        if [[ ! -f "$status_file" ]]; then
+          echo "architecture regression status file is missing" >&2
+          exit 1
         fi
-        exit "$status"
+        exit "$(cat "$status_file")"
