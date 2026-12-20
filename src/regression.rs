@@ -2,12 +2,15 @@
 //!
 //! `Architecture::cycles` and runtime queries read the live graph. Capture the
 //! first snapshot before indexing the second SHA. Both sides keep the same
-//! repository name and the same peer SHAs.
+//! repository name and the same peer SHAs. Each run uses a fresh store so
+//! leftover peers cannot leak into the comparison.
 
 use crate::doctrine::{Doctrine, Finding, Severity};
+use crate::drift::{self, DriftReport};
 use crate::error::{CodeintelError, Result};
 use crate::git_sync;
 use crate::indexer::{index_into, open_store};
+use crate::model::{RuntimeEdgeRecord, StorageFindingRecord};
 use crate::query::QueryEngine;
 use crate::runtime::query_runtime;
 use bindb::BinderStore;
@@ -92,10 +95,24 @@ impl RegressionReport {
     }
 }
 
+struct WorktreeGuard {
+    repo: PathBuf,
+    paths: Vec<PathBuf>,
+}
+
+impl Drop for WorktreeGuard {
+    fn drop(&mut self) {
+        for dest in &self.paths {
+            let _ = remove_worktree(&self.repo, dest);
+            let _ = fs::remove_dir_all(dest);
+        }
+        let _ = git(&self.repo, &["worktree", "prune"]);
+    }
+}
+
 pub fn run_regression(req: &RegressionRequest) -> Result<RegressionReport> {
-    fs::create_dir_all(&req.store)?;
     let mut reasons = Vec::new();
-    let mut baseline_warnings = vec!["missing_baseline".into()];
+    let baseline_warnings = vec!["missing_baseline".into()];
 
     let from_sha = match resolve_sha(&req.repo, &req.from_sha) {
         Ok(s) => s,
@@ -115,6 +132,11 @@ pub fn run_regression(req: &RegressionRequest) -> Result<RegressionReport> {
     let mut peer_pins = Vec::new();
     let mut missing_peer = false;
     for peer in &req.peers {
+        if peer.name == req.name {
+            reasons.push("index_failed".into());
+            missing_peer = true;
+            continue;
+        }
         if !peer.path.exists() || git_sync::require_git_repo(&peer.path).is_err() {
             missing_peer = true;
             reasons.push("missing_peer".into());
@@ -135,43 +157,57 @@ pub fn run_regression(req: &RegressionRequest) -> Result<RegressionReport> {
     let history_ok = !reasons.iter().any(|r| r == "missing_history");
     let mut from_findings = Vec::new();
     let mut to_findings = Vec::new();
+    let mut drift = None;
+    let mut snapshots_ok = false;
 
     if history_ok {
         let stamp = unique_stamp();
         let from_tree = std::env::temp_dir().join(format!("codeintel-reg-from-{stamp}"));
         let to_tree = std::env::temp_dir().join(format!("codeintel-reg-to-{stamp}"));
-        add_worktree(&req.repo, &from_sha, &from_tree)?;
-        add_worktree(&req.repo, &to_sha, &to_tree)?;
+        let guard = WorktreeGuard {
+            repo: req.repo.clone(),
+            paths: vec![from_tree.clone(), to_tree.clone()],
+        };
 
-        let store = open_store(&req.store)?;
-        index_peers(&store, req, &peer_pins)?;
-
-        index_into(&store, &from_tree, &req.name)?;
-        if snapshot_stale(&store, &req.name, &from_sha)? {
-            reasons.push("stale_index".into());
+        match compare_snapshots(
+            req,
+            SnapshotPair {
+                from_sha: &from_sha,
+                to_sha: &to_sha,
+                from_tree: &from_tree,
+                to_tree: &to_tree,
+            },
+            &peer_pins,
+            missing_peer,
+            &mut reasons,
+        ) {
+            Ok((from, to, drift_report)) => {
+                from_findings = from;
+                to_findings = to;
+                drift = drift_report;
+                snapshots_ok = !reasons
+                    .iter()
+                    .any(|r| r == "stale_index" || r == "index_failed");
+            }
+            Err(err) => {
+                reasons.push(reason_for(&err).into());
+            }
         }
-        from_findings = collect_findings(&store, &req.name, &req.profile, missing_peer)?;
-
-        index_into(&store, &to_tree, &req.name)?;
-        if snapshot_stale(&store, &req.name, &to_sha)? {
-            reasons.push("stale_index".into());
-        }
-        to_findings = collect_findings(&store, &req.name, &req.profile, missing_peer)?;
-        store.close()?;
-
-        let _ = remove_worktree(&req.repo, &from_tree);
-        let _ = remove_worktree(&req.repo, &to_tree);
-        let _ = fs::remove_dir_all(&from_tree);
-        let _ = fs::remove_dir_all(&to_tree);
+        drop(guard);
     }
 
     reasons.sort();
     reasons.dedup();
     let live_complete = reasons.is_empty();
-    let contract_coverage_complete = live_complete && !missing_peer;
 
-    let (new, existing, resolved) =
-        classify(&from_findings, &to_findings, contract_coverage_complete);
+    let (mut new, existing, mut resolved) = classify(&from_findings, &to_findings, live_complete);
+    if !snapshots_ok || !live_complete {
+        resolved.clear();
+    } else if let Some(report) = drift {
+        let (added, removed) = drift_findings(&report);
+        new.extend(added);
+        resolved.extend(removed);
+    }
 
     Ok(RegressionReport {
         repository: req.name.clone(),
@@ -187,10 +223,7 @@ pub fn run_regression(req: &RegressionRequest) -> Result<RegressionReport> {
             "incomplete".into()
         },
         live_coverage_reasons: reasons,
-        baseline_warnings: {
-            baseline_warnings.sort();
-            baseline_warnings
-        },
+        baseline_warnings,
         new,
         existing,
         resolved,
@@ -200,6 +233,106 @@ pub fn run_regression(req: &RegressionRequest) -> Result<RegressionReport> {
         ],
         source_files_opened_after_index: 0,
     })
+}
+
+struct SnapshotPair<'a> {
+    from_sha: &'a str,
+    to_sha: &'a str,
+    from_tree: &'a Path,
+    to_tree: &'a Path,
+}
+
+fn compare_snapshots(
+    req: &RegressionRequest,
+    pair: SnapshotPair<'_>,
+    peer_pins: &[PeerPin],
+    missing_peer: bool,
+    reasons: &mut Vec<String>,
+) -> Result<(
+    Vec<RegressionFinding>,
+    Vec<RegressionFinding>,
+    Option<DriftReport>,
+)> {
+    add_worktree(&req.repo, pair.from_sha, pair.from_tree)?;
+    add_worktree(&req.repo, pair.to_sha, pair.to_tree)?;
+
+    if req.store.exists() && req.store.is_file() {
+        return Err(CodeintelError::Other(
+            "index_failed: store is a file".into(),
+        ));
+    }
+    let run_store = req.store.join(format!("run-{}", unique_stamp()));
+    fs::create_dir_all(&run_store)?;
+
+    let store = open_store(&run_store)?;
+    if let Err(err) = index_peers(&store, req, peer_pins) {
+        let _ = store.close();
+        return Err(err);
+    }
+
+    if let Err(err) = index_into(&store, pair.from_tree, &req.name) {
+        let _ = store.close();
+        return Err(err);
+    }
+    if snapshot_stale(&store, &req.name, pair.from_sha)? {
+        reasons.push("stale_index".into());
+    }
+    let from_findings = collect_findings(&store, &req.name, &req.profile, missing_peer)?;
+
+    if let Err(err) = index_into(&store, pair.to_tree, &req.name) {
+        let _ = store.close();
+        return Err(err);
+    }
+    if snapshot_stale(&store, &req.name, pair.to_sha)? {
+        reasons.push("stale_index".into());
+    }
+    let to_findings = collect_findings(&store, &req.name, &req.profile, missing_peer)?;
+    let drift = drift::analyze(&store, &req.name, pair.from_sha, pair.to_sha).ok();
+    store.close()?;
+    Ok((from_findings, to_findings, drift))
+}
+
+fn drift_findings(report: &DriftReport) -> (Vec<RegressionFinding>, Vec<RegressionFinding>) {
+    let mut new = Vec::new();
+    let mut resolved = Vec::new();
+    for crate_name in &report.crates_added {
+        new.push(drift_finding("crate_added", crate_name));
+    }
+    for crate_name in &report.crates_removed {
+        resolved.push(drift_finding("crate_removed", crate_name));
+    }
+    for path in &report.files_added {
+        new.push(drift_finding("file_added", path));
+    }
+    for path in &report.files_removed {
+        resolved.push(drift_finding("file_removed", path));
+    }
+    for (from, to) in &report.deps_added {
+        new.push(drift_finding("dep_added", &format!("{from}->{to}")));
+    }
+    for (from, to) in &report.deps_removed {
+        resolved.push(drift_finding("dep_removed", &format!("{from}->{to}")));
+    }
+    for symbol in &report.symbols_added {
+        new.push(drift_finding("symbol_added", symbol));
+    }
+    for symbol in &report.symbols_removed {
+        resolved.push(drift_finding("symbol_removed", symbol));
+    }
+    (new, resolved)
+}
+
+fn drift_finding(kind: &str, id: &str) -> RegressionFinding {
+    RegressionFinding {
+        class: "drift".into(),
+        identity: format!("drift:{kind}:{id}"),
+        severity: "warning".into(),
+        blocking: false,
+        path: None,
+        line: None,
+        remediation: "Advisory architectural drift; not an enforcement class.".into(),
+        detail: format!("{kind} {id}"),
+    }
 }
 
 /// Snapshot the live graph for `name` if the indexed SHA matches `expected_sha`.
@@ -258,9 +391,10 @@ pub fn collect_findings(
         for finding in runtime.incompatible_contracts {
             let blocking = finding.confidence == "verified_static";
             let class = if blocking { "contract" } else { "inferred" };
+            let hop = hop_for_finding(&finding, &runtime.edges);
             out.push(RegressionFinding {
                 class: class.into(),
-                identity: contract_identity(&finding),
+                identity: contract_identity(&finding, hop),
                 severity: if blocking { "error" } else { "warning" }.into(),
                 blocking,
                 path: Some(finding.producer_path.clone()),
@@ -276,11 +410,13 @@ pub fn collect_findings(
             out.push(RegressionFinding {
                 class: "inferred".into(),
                 identity: format!(
-                    "inferred:{}:{}:{}:{}:{}:{}",
+                    "inferred:{}:{}:{}:{}:{}:{}:{}:{}",
                     edge.from_repo,
                     edge.to_repo,
+                    edge.helper_function,
                     edge.method,
                     edge.path_template,
+                    edge.evidence_path,
                     edge.context,
                     edge.confidence
                 ),
@@ -292,6 +428,26 @@ pub fn collect_findings(
                     "Treat inferred runtime links as advisory until a verified binding exists."
                         .into(),
                 detail: format!("{} {} {}", edge.method, edge.path_template, edge.confidence),
+            });
+        }
+        for client in runtime.unresolved_clients {
+            out.push(RegressionFinding {
+                class: "inferred".into(),
+                identity: format!(
+                    "unresolved:{}:{}:{}:{}:{}",
+                    client.repo,
+                    client.file_path,
+                    client.method,
+                    client.path_template,
+                    client.context
+                ),
+                severity: "warning".into(),
+                blocking: false,
+                path: Some(client.file_path),
+                line: Some(client.line),
+                remediation: "Unresolved runtime client; advisory until a verified binding exists."
+                    .into(),
+                detail: format!("{} {}", client.method, client.path_template),
             });
         }
     }
@@ -316,6 +472,51 @@ pub fn collect_findings(
     out.sort_by(|a, b| a.identity.cmp(&b.identity));
     out.dedup_by(|a, b| a.identity == b.identity);
     Ok(out)
+}
+
+fn hop_for_finding<'a>(
+    finding: &StorageFindingRecord,
+    edges: &'a [RuntimeEdgeRecord],
+) -> Option<&'a RuntimeEdgeRecord> {
+    edges.iter().find(|e| {
+        e.from_repo == finding.consumer_repo
+            && e.evidence_path == finding.consumer_path
+            && e.evidence_line == finding.consumer_line
+            && (finding.context.is_empty()
+                || e.context == finding.context
+                || e.context == "source"
+                || finding.context == "source")
+    })
+}
+
+pub fn contract_identity(
+    finding: &StorageFindingRecord,
+    hop: Option<&RuntimeEdgeRecord>,
+) -> String {
+    let method = hop.map(|e| e.method.as_str()).unwrap_or("");
+    let route = hop.map(|e| e.path_template.as_str()).unwrap_or("");
+    let producer_op = hop
+        .map(|e| e.target_path.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(finding.producer_path.as_str());
+    let consumer_op = hop
+        .map(|e| e.helper_function.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(finding.consumer_path.as_str());
+    format!(
+        "contract:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        finding.kind,
+        finding.producer_repo,
+        producer_op,
+        finding.consumer_repo,
+        consumer_op,
+        finding.asset,
+        method,
+        route,
+        finding.context,
+        finding.confidence,
+        finding.producer_path
+    )
 }
 
 fn from_doctrine(finding: &Finding) -> RegressionFinding {
@@ -366,23 +567,10 @@ fn from_doctrine(finding: &Finding) -> RegressionFinding {
     }
 }
 
-fn contract_identity(finding: &crate::model::StorageFindingRecord) -> String {
-    format!(
-        "contract:{}:{}:{}:{}:{}:{}:{}",
-        finding.kind,
-        finding.producer_repo,
-        finding.producer_path,
-        finding.consumer_repo,
-        finding.consumer_path,
-        finding.asset,
-        finding.context
-    )
-}
-
 fn classify(
     from: &[RegressionFinding],
     to: &[RegressionFinding],
-    contract_coverage_complete: bool,
+    live_complete: bool,
 ) -> (
     Vec<RegressionFinding>,
     Vec<RegressionFinding>,
@@ -404,27 +592,31 @@ fn classify(
         .intersection(&from_ids)
         .filter_map(|id| to_map.get(id).cloned())
         .collect();
-    let resolved = from_ids
-        .difference(&to_ids)
-        .filter_map(|id| from_map.get(id).cloned())
-        .filter(|f| {
-            if contract_coverage_complete {
-                true
-            } else {
-                f.class != "contract" && f.class != "inferred"
-            }
-        })
-        .collect();
+    let resolved = if live_complete {
+        from_ids
+            .difference(&to_ids)
+            .filter_map(|id| from_map.get(id).cloned())
+            .collect()
+    } else {
+        Vec::new()
+    };
     (new, existing, resolved)
 }
 
 fn index_peers(store: &BinderStore, req: &RegressionRequest, pins: &[PeerPin]) -> Result<()> {
     for pin in pins {
+        if pin.name == req.name {
+            return Err(CodeintelError::Other(
+                "index_failed: peer name aliases the primary repository".into(),
+            ));
+        }
         let peer = req
             .peers
             .iter()
             .find(|p| p.name == pin.name)
-            .ok_or_else(|| CodeintelError::Other(format!("peer {} missing", pin.name)))?;
+            .ok_or_else(|| {
+                CodeintelError::Other(format!("index_failed: peer {} missing", pin.name))
+            })?;
         let stats = index_into(store, &peer.path, &pin.name)?;
         if stats.sha != pin.sha
             && !stats.sha.starts_with(&pin.sha)
@@ -437,6 +629,15 @@ fn index_peers(store: &BinderStore, req: &RegressionRequest, pins: &[PeerPin]) -
         }
     }
     Ok(())
+}
+
+fn reason_for(err: &CodeintelError) -> &'static str {
+    let text = err.to_string();
+    if text.contains("stale_index") {
+        "stale_index"
+    } else {
+        "index_failed"
+    }
 }
 
 fn analyzer_version() -> String {

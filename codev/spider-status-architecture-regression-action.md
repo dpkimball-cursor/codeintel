@@ -13,7 +13,7 @@ Product owner: Darin
 |-------|--------|---------------|----------|
 | S — Specify | **PASS** | Independent reviewer PASS | S round 2 PASS at `83bb49d` / review `0cc524d` |
 | P — Plan | **PASS** | Independent reviewer PASS | P round 1 PASS at `1957c53` / review `e14a649` |
-| I — Implement | **I-1 submitted** | Reviewer PASS for I-1 | CLI `codeintel regression`; `tests/regression.rs` |
+| I — Implement | **I-1 resubmitted** | Reviewer PASS for I-1 | I-1 r1 REQUEST CHANGES at `31bb103`; identity, failure cleanup, store isolation revised |
 | D — Deploy | blocked | `make b` recorded | |
 | E — Evaluate | blocked | Formal verdict vs spec | |
 | R — Retro | blocked | Lessons, traceability, closure rules | issue #71 stays open until merge |
