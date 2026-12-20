@@ -41,7 +41,7 @@ jobs:
           codeintel-bin: codeintel/target/release/codeintel
 ```
 
-The action derives event name, event SHA, event ref, and default branch from the workflow environment. Pull requests compare the base SHA to the checked-out merge ref when `GITHUB_REF` is `refs/pull/*/merge`; otherwise they compare the PR head. Pushes use `GITHUB_SHA`. `workflow_dispatch` uses `HEAD~1` and `HEAD` unless `from` / `to` are supplied.
+The action derives event name, event SHA, event ref, and default branch from the workflow environment. Pull requests compare the base SHA to the revision actually checked out: the PR head when `HEAD` matches the head SHA, or the merge commit when `HEAD` matches `GITHUB_SHA`. Pushes use `GITHUB_SHA`. `workflow_dispatch` uses `HEAD~1` and `HEAD` unless `from` / `to` are supplied.
 
 Analyzer provenance is an explicit input. `enforce` refuses an untrusted analyzer after the summary and artifact upload. Any explicit `from` / `to` override disables promotion, even when the value equals the event SHA.
 

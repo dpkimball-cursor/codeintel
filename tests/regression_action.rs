@@ -292,6 +292,29 @@ fn pull_request_merge_ref_compares_merge_sha() {
 }
 
 #[test]
+fn pull_request_head_checkout_is_used_even_when_ref_is_merge() {
+    let (repo, _origin, sha1, sha2) = fixture_repo();
+    let work = tempfile::tempdir().unwrap();
+    let absent_merge = "06306d8e06306d8e06306d8e06306d8e06306d8e";
+    let event = format!(
+        r#"{{"repository":{{"default_branch":"master"}},"pull_request":{{"base":{{"sha":"{sha1}"}},"head":{{"sha":"{sha2}"}}}}}}"#
+    );
+    let (json, _, _) = run_action(
+        repo.path(),
+        work.path(),
+        "pull_request",
+        &event,
+        absent_merge,
+        "refs/pull/1/merge",
+        &[("INPUT_ANALYZER_PROVENANCE", "untrusted_pr")],
+    );
+    assert_eq!(json["from_sha"], sha1);
+    assert_eq!(json["to_sha"], sha2);
+    assert_eq!(json["comparison_target"], "head");
+    assert_eq!(json["live_coverage"], "complete", "{json}");
+}
+
+#[test]
 fn explicit_override_disables_promotion_even_when_equal() {
     let (repo, _origin, sha1, sha2) = fixture_repo();
     let work = tempfile::tempdir().unwrap();

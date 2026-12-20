@@ -61,7 +61,19 @@ if name == "pull_request":
     pr = event.get("pull_request") or {}
     from_sha = ((pr.get("base") or {}).get("sha")) or ""
     head_sha = ((pr.get("head") or {}).get("sha")) or ""
-    if event_ref.startswith("refs/pull/") and event_ref.endswith("/merge"):
+    try:
+        checkout_head = subprocess.check_output(
+            ["git", "-C", checkout, "rev-parse", "HEAD"], text=True
+        ).strip()
+    except subprocess.CalledProcessError:
+        checkout_head = ""
+    if checkout_head and head_sha and checkout_head == head_sha:
+        to_sha = head_sha
+        comparison = comparison or "head"
+    elif checkout_head and event_sha and checkout_head == event_sha:
+        to_sha = event_sha
+        comparison = comparison or "merge"
+    elif event_ref.startswith("refs/pull/") and event_ref.endswith("/merge") and event_sha:
         to_sha = event_sha
         comparison = comparison or "merge"
     else:

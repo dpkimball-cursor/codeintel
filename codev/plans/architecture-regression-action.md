@@ -24,7 +24,7 @@ Implement the comparison engine in `codeintel`. Add the shared caller in `dpk-ci
 |-------|--------|----------|
 | S — Specify | PASS | review `0cc524d` |
 | P — Plan | PASS | P round 1 PASS at `1957c53` / review `e14a649` |
-| I — Implement | I-3 resubmitted | I-3 r1 REQUEST CHANGES addressed; awaiting re-review |
+| I — Implement | I-3 resubmitted | I-3 r2 REQUEST CHANGES addressed; awaiting re-review |
 | D — Deploy | blocked | `make b` from `codeintel/` |
 | E — Evaluate | blocked | against spec AC |
 | R — Retro | blocked | |

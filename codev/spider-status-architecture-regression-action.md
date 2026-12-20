@@ -13,7 +13,7 @@ Product owner: Darin
 |-------|--------|---------------|----------|
 | S — Specify | **PASS** | Independent reviewer PASS | S round 2 PASS at `83bb49d` / review `0cc524d` |
 | P — Plan | **PASS** | Independent reviewer PASS | P round 1 PASS at `1957c53` / review `e14a649` |
-| I — Implement | **I-3 resubmitted** | Reviewer PASS for I-3 | I-3 r1 REQUEST CHANGES at `810954a`; dispatch SHAs, merge ref, provenance, peers |
+| I — Implement | **I-3 resubmitted** | Reviewer PASS for I-3 | I-3 r2 REQUEST CHANGES at `cb35ad6`; PR comparison uses checked-out HEAD |
 | D — Deploy | blocked | `make b` recorded | |
 | E — Evaluate | blocked | Formal verdict vs spec | |
 | R — Retro | blocked | Lessons, traceability, closure rules | issue #71 stays open until merge |
