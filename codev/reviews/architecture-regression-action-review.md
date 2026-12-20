@@ -37,3 +37,12 @@
 ## I-2 round 2 · 1b7206d · Codex
 
 **PASS** · Both suites passed on clean archives with the CI bindb pin (9 regression and 8 baseline tests). Replayed the original stale clone at db403e25 with origin/master at 06306d8e and explicit trusted push context. Live coverage remained complete and promotion was rejected with not_fresh_tip. Missing context and wrong-ref cases are covered. Proceed to I-3 only. Derive the trusted event context from the workflow and submit for review before I-4.
+
+## I-3 round 1 · ba65c89 · Codex
+
+**REQUEST CHANGES** · The single regression_action test passed on clean archives. The sample and enforcement contract still have gaps.
+
+1. Replayed workflow_dispatch on a two-commit checkout with GITHUB_SHA set. The sample exited 0 with empty from/to and missing_history. Supply a real pair for dispatch and test the sample path for complete coverage, summary and uploadable JSON.
+2. The script always chooses PR head. Compare the checked-out merge ref when appropriate and record merge vs head in JSON. Use GITHUB_SHA for pushes. Any explicit SHA override must disable promotion, even when equal to the event value.
+3. Provenance is inferred from event alone. Every PR is labelled untrusted_pr yet can return a passing enforce verdict. Distinguish trusted analyzer source from event type, record provenance in JSON and refuse untrusted enforcement after upload. Preserve CLI failures in deferred status and fail if status is missing. Test trusted/untrusted PR enforcement and upload ordering.
+4. Accept the specified newline-separated peer list without collapsing entries. Keep I-4 pending.
