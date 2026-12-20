@@ -104,6 +104,29 @@ enum Cmd {
         #[command(subcommand)]
         op: WorkflowOp,
     },
+    /// Compare architecture findings across two Git SHAs (live graph snapshots).
+    Regression {
+        /// Primary repository checkout (history must contain --from and --to).
+        repo: PathBuf,
+        #[arg(long)]
+        store: PathBuf,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+        /// Repeatable `name=/path/to/peer` pinned at the peer checkout SHA.
+        #[arg(long = "peer")]
+        peers: Vec<String>,
+        #[arg(long, default_value = "auto")]
+        profile: String,
+        #[arg(long, default_value = "report")]
+        mode: String,
+        /// Write the machine-readable report to this path.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Index twice (full + incremental no-op) and print validation metrics.
     Validate {
         repo: PathBuf,
@@ -753,6 +776,55 @@ fn run() -> codeintel::Result<()> {
             db.close()?;
             print_question_record(&repo_name, &id, rec, "deleted")
         })?,
+        Cmd::Regression {
+            repo,
+            store,
+            name,
+            from,
+            to,
+            peers,
+            profile,
+            mode,
+            out,
+        } => {
+            let mode = match mode.as_str() {
+                "enforce" => codeintel::RegressionMode::Enforce,
+                "report" => codeintel::RegressionMode::Report,
+                other => {
+                    return Err(codeintel::CodeintelError::Other(format!(
+                        "mode must be report or enforce, got {other}"
+                    )));
+                }
+            };
+            let mut parsed_peers = Vec::new();
+            for raw in peers {
+                let (peer_name, peer_path) = raw.split_once('=').ok_or_else(|| {
+                    codeintel::CodeintelError::Other(format!("peer must be name=path, got {raw}"))
+                })?;
+                parsed_peers.push(codeintel::regression::PeerCheckout {
+                    name: peer_name.to_string(),
+                    path: PathBuf::from(peer_path),
+                });
+            }
+            let report = codeintel::run_regression(&codeintel::RegressionRequest {
+                repo,
+                name,
+                store,
+                from_sha: from,
+                to_sha: to,
+                peers: parsed_peers,
+                profile,
+                mode,
+            })?;
+            let json = serde_json::to_string_pretty(&report)?;
+            if let Some(path) = out {
+                std::fs::write(path, json.as_bytes())?;
+            }
+            println!("{json}");
+            if report.enforce_failed() {
+                std::process::exit(1);
+            }
+        }
         Cmd::Validate { repo, store, name } => {
             let name = name.or_else(|| repo.file_name().map(|s| s.to_string_lossy().into_owned()));
             let opts = IndexOptions {

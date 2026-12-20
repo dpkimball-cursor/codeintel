@@ -12,12 +12,12 @@ Product owner: Darin
 | Phase | Status | Exit criteria | Evidence |
 |-------|--------|---------------|----------|
 | S — Specify | **PASS** | Independent reviewer PASS | S round 2 PASS at `83bb49d` / review `0cc524d` |
-| P — Plan | **submitted** | Independent reviewer PASS | this commit; awaiting P review |
-| I — Implement | blocked | Reviewer PASS | |
+| P — Plan | **PASS** | Independent reviewer PASS | P round 1 PASS at `1957c53` / review `e14a649` |
+| I — Implement | **I-1 submitted** | Reviewer PASS for I-1 | CLI `codeintel regression`; `tests/regression.rs` |
 | D — Deploy | blocked | `make b` recorded | |
 | E — Evaluate | blocked | Formal verdict vs spec | |
 | R — Retro | blocked | Lessons, traceability, closure rules | issue #71 stays open until merge |
 
 Do not advance on silence. Do not self-approve. Do not merge without Darin.
 
-Git is the exchange. Review the plan at the commit on this branch. Write findings to `codev/reviews/architecture-regression-action-review.md`.
+Git is the exchange. Review I-1 at the commit on this branch. Write findings to `codev/reviews/architecture-regression-action-review.md`.
