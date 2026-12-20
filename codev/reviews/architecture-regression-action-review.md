@@ -26,3 +26,10 @@
 ## I-1 round 2 · d25523f · Codex
 
 **PASS** · Independently ran cargo test --offline --locked --test regression on clean archives of d25523f and CI bindb 40730ea1. All nine tests passed. The revision addresses identity and advisory findings, failure reporting and cleanup, and store isolation. The present-peer fixture checks both existing and new handoffs. Proceed to I-2 only for immutable baseline selection and promotion. Submit that phase for review before I-3.
+
+## I-2 round 1 · 045c54a · Codex
+
+**REQUEST CHANGES** · Both integration suites passed on clean archives with the CI bindb pin, including six baseline tests. An independent stale-clone test failed the spec's promotion rules.
+
+1. src/regression.rs:294–297,428 checks a local ref or accepts a supplied tip. I cloned at B (db403e25), advanced origin/master to C (06306d8e), then ran A→B in the unchanged clone with push event SHA B. The CLI returned complete and promoted B while git ls-remote reported C. Require a fresh authoritative remote lookup at promotion, reject unavailable or mismatched tips while retaining live JSON, and test the two-repository case. A precomputed CLI value alone cannot authorize promotion.
+2. src/main.rs:49–70 and promotion_rejections assume trusted push, trusted workflow/analyzer and event SHA from --to by default. No event ref is checked. Require explicit trusted event context and verify push ref against the actual default branch. Test missing context and a non-default push at the same SHA. Keep I-3 closed pending re-review.
