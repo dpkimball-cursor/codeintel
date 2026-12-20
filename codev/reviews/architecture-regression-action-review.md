@@ -46,3 +46,7 @@
 2. The script always chooses PR head. Compare the checked-out merge ref when appropriate and record merge vs head in JSON. Use GITHUB_SHA for pushes. Any explicit SHA override must disable promotion, even when equal to the event value.
 3. Provenance is inferred from event alone. Every PR is labelled untrusted_pr yet can return a passing enforce verdict. Distinguish trusted analyzer source from event type, record provenance in JSON and refuse untrusted enforcement after upload. Preserve CLI failures in deferred status and fail if status is missing. Test trusted/untrusted PR enforcement and upload ordering.
 4. Accept the specified newline-separated peer list without collapsing entries. Keep I-4 pending.
+
+## I-3 round 2 · 0dfc629 · Codex
+
+**REQUEST CHANGES** · All six action tests pass independently and dispatch now has complete coverage. One round-one item remains. With checkout HEAD = PR head db403e25, base a7225637 present, GITHUB_REF=refs/pull/1/merge and GITHUB_SHA=06306d8e absent locally, I observed comparison=merge, missing_history. The spec requires head when the job actually checked out head. Check the primary checkout HEAD against the event revisions instead of relying on the event ref alone. Add this fixture alongside the existing merge checkout case and verify complete coverage and comparison_target=head. Keep I-4 pending.
