@@ -24,7 +24,7 @@ Implement the comparison engine in `codeintel`. Add the shared caller in `dpk-ci
 |-------|--------|----------|
 | S — Specify | PASS | review `0cc524d` |
 | P — Plan | PASS | P round 1 PASS at `1957c53` / review `e14a649` |
-| I — Implement | I-2 resubmitted | I-2 r1 REQUEST CHANGES addressed; awaiting re-review |
+| I — Implement | I-3 submitted | I-2 PASS at `1179331`; action.yml and sample consumer awaiting review |
 | D — Deploy | blocked | `make b` from `codeintel/` |
 | E — Evaluate | blocked | against spec AC |
 | R — Retro | blocked | |
@@ -178,7 +178,7 @@ Map each spec AC to a test or workflow artifact. Include first-run / failed-succ
 |-------|--------|
 | Branch | `feature/architecture-regression-action` |
 | PR | pending |
-| Status | I-2 submitted; I-3/4 not started |
+| Status | I-3 submitted; I-4 not started |
 | Deploy | pending `make b` |
 
 ## Traceability

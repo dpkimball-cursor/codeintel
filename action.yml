@@ -1,0 +1,82 @@
+name: Architecture regression
+description: Compare architecture findings across two Git SHAs and upload a JSON report.
+author: Binder contributors
+
+inputs:
+  repo:
+    description: Primary repository checkout. History must contain the compared SHAs.
+    required: false
+    default: "."
+  name:
+    description: Repository name recorded in the report.
+    required: false
+    default: ""
+  store:
+    description: Ephemeral bindb store directory for this run.
+    required: false
+    default: ""
+  baseline-dir:
+    description: Directory of immutable per-SHA baseline objects.
+    required: false
+    default: ""
+  mode:
+    description: report or enforce. Enforce fails after the report is uploaded.
+    required: false
+    default: report
+  profile:
+    description: Doctrine profile (auto, binder, workspace).
+    required: false
+    default: auto
+  peers:
+    description: Comma-separated name=path peer checkouts pinned at their current SHA.
+    required: false
+    default: ""
+  from:
+    description: Optional from SHA override. Overrides cannot promote a baseline.
+    required: false
+    default: ""
+  to:
+    description: Optional to SHA override. Overrides cannot promote a baseline.
+    required: false
+    default: ""
+  codeintel-bin:
+    description: Path to the codeintel binary.
+    required: false
+    default: codeintel
+
+runs:
+  using: composite
+  steps:
+    - name: Compare architecture findings
+      shell: bash
+      env:
+        CODEINTEL_BIN: ${{ inputs.codeintel-bin }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_NAME: ${{ inputs.name }}
+        INPUT_STORE: ${{ inputs.store }}
+        INPUT_BASELINE_DIR: ${{ inputs.baseline-dir }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_PEERS: ${{ inputs.peers }}
+        INPUT_FROM: ${{ inputs.from }}
+        INPUT_TO: ${{ inputs.to }}
+        INPUT_REPORT: ${{ runner.temp }}/architecture-regression-report.json
+        INPUT_STATUS_FILE: ${{ runner.temp }}/architecture-regression-status
+      run: bash "${{ github.action_path }}/scripts/architecture-regression-action.sh"
+
+    - name: Upload architecture regression report
+      uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+      with:
+        name: architecture-regression-report
+        path: ${{ runner.temp }}/architecture-regression-report.json
+        if-no-files-found: error
+
+    - name: Apply enforce exit after upload
+      shell: bash
+      run: |
+        status_file="${{ runner.temp }}/architecture-regression-status"
+        status=0
+        if [[ -f "$status_file" ]]; then
+          status="$(cat "$status_file")"
+        fi
+        exit "$status"
