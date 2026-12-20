@@ -1,0 +1,50 @@
+name: Architecture regression sample
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout codeintel
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          path: codeintel
+
+      - name: Checkout bindb
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: dpkimball/bindb
+          ref: 40730ea18571f2e1ba8cc9e9c7be635a33351a37
+          path: bindb
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+
+      - name: Build analyzer
+        working-directory: codeintel
+        run: cargo build --locked --release
+
+      - name: Resolve sample comparison SHAs
+        id: shas
+        working-directory: codeintel
+        run: |
+          echo "from=$(git rev-parse HEAD~1)" >> "$GITHUB_OUTPUT"
+          echo "to=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Run local architecture regression action
+        uses: ./codeintel
+        with:
+          repo: codeintel
+          name: codeintel
+          mode: report
+          from: ${{ steps.shas.outputs.from }}
+          to: ${{ steps.shas.outputs.to }}
+          analyzer-provenance: untrusted_pr
+          codeintel-bin: codeintel/target/release/codeintel

@@ -23,6 +23,7 @@ pub mod python_parser;
 pub mod query;
 pub mod question_bank;
 pub mod redact;
+pub mod regression;
 pub mod report;
 pub mod runtime;
 pub mod rust_parser;
@@ -49,6 +50,7 @@ pub use question_bank::{
     patch_question_with_opts, put_question, put_question_with_opts, reactivate_question,
     retire_question, QuestionWriteOpts,
 };
+pub use regression::{run_regression, RegressionMode, RegressionReport, RegressionRequest};
 pub use report::{run_validation, ValidationReport};
 pub use skills::index_skills;
 pub use workflow::{finish as workflow_finish, start as workflow_start, WorkflowReport};

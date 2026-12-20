@@ -606,6 +606,46 @@ fn index_crates(
 ) -> Result<()> {
     let mut tx = Transaction::new();
     let mut any = false;
+    let live_names: std::collections::HashSet<&str> =
+        ws.crates.iter().map(|c| c.name.as_str()).collect();
+
+    for v in store.list(&crate::ids::prefix_crate(name))? {
+        let Ok(rec) = decode::<CrateRecord>(&v) else {
+            continue;
+        };
+        let cid = crate_id(name, &rec.name);
+        if !live_names.contains(rec.name.as_str()) {
+            for e in store.edges_from_with_type(&cid, REL_DEPENDS_ON)? {
+                tx.delete_edge(e.edge_id.clone());
+            }
+            tx.delete_object(cid);
+            any = true;
+            continue;
+        }
+        let wanted: std::collections::HashSet<String> = ws
+            .crates
+            .iter()
+            .find(|c| c.name == rec.name)
+            .map(|c| {
+                c.dependencies
+                    .iter()
+                    .filter(|d| live_names.contains(d.as_str()))
+                    .map(|d| crate_id(name, d).0)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for e in store.edges_from_with_type(&cid, REL_DEPENDS_ON)? {
+            let keep = e
+                .to_object
+                .as_ref()
+                .is_some_and(|to| wanted.contains(&to.0));
+            if !keep {
+                tx.delete_edge(e.edge_id.clone());
+                any = true;
+            }
+        }
+    }
+
     for c in &ws.crates {
         let cid = crate_id(name, &c.name);
         let rec = CrateRecord {

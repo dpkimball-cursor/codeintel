@@ -1,4 +1,4 @@
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use codeintel::indexer::{index, open_store, IndexOptions};
 use codeintel::query::QueryEngine;
 use codeintel::report::run_validation;
@@ -20,6 +20,57 @@ use std::path::PathBuf;
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Args)]
+struct RegressionCli {
+    /// Primary repository checkout (history must contain --from and --to).
+    repo: PathBuf,
+    #[arg(long)]
+    store: PathBuf,
+    #[arg(long)]
+    name: String,
+    #[arg(long)]
+    from: String,
+    #[arg(long)]
+    to: String,
+    /// Repeatable `name=/path/to/peer` pinned at the peer checkout SHA.
+    #[arg(long = "peer")]
+    peers: Vec<String>,
+    #[arg(long, default_value = "auto")]
+    profile: String,
+    #[arg(long, default_value = "report")]
+    mode: String,
+    /// Write the machine-readable report to this path.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Directory of immutable per-SHA baseline objects.
+    #[arg(long)]
+    baseline_dir: Option<PathBuf>,
+    /// GitHub event name: push or pull_request. Required with --baseline-dir.
+    #[arg(long, default_value = "")]
+    event: String,
+    /// Immutable event SHA (`github.sha`). Required with --baseline-dir.
+    #[arg(long)]
+    event_sha: Option<String>,
+    /// Event ref, for example refs/heads/master. Required with --baseline-dir.
+    #[arg(long)]
+    event_ref: Option<String>,
+    /// Default branch used for trusted baseline selection. Required with --baseline-dir.
+    #[arg(long, default_value = "")]
+    default_branch: String,
+    /// Ignored for promotion. Tip authority is git ls-remote origin.
+    #[arg(long)]
+    fresh_tip: Option<String>,
+    /// trusted_default_branch or untrusted_pr. Required with --baseline-dir.
+    #[arg(long, default_value = "")]
+    analyzer_provenance: String,
+    /// Set when --from/--to were overridden away from the event SHAs.
+    #[arg(long)]
+    sha_override: bool,
+    /// trusted_default_branch, pull_request, or untrusted. Required with --baseline-dir.
+    #[arg(long, default_value = "")]
+    workflow_source: String,
 }
 
 #[derive(Subcommand)]
@@ -104,6 +155,8 @@ enum Cmd {
         #[command(subcommand)]
         op: WorkflowOp,
     },
+    /// Compare architecture findings across two Git SHAs (live graph snapshots).
+    Regression(Box<RegressionCli>),
     /// Index twice (full + incremental no-op) and print validation metrics.
     Validate {
         repo: PathBuf,
@@ -753,6 +806,76 @@ fn run() -> codeintel::Result<()> {
             db.close()?;
             print_question_record(&repo_name, &id, rec, "deleted")
         })?,
+        Cmd::Regression(cli) => {
+            let RegressionCli {
+                repo,
+                store,
+                name,
+                from,
+                to,
+                peers,
+                profile,
+                mode,
+                out,
+                baseline_dir,
+                event,
+                event_sha,
+                event_ref,
+                default_branch,
+                fresh_tip,
+                analyzer_provenance,
+                sha_override,
+                workflow_source,
+            } = *cli;
+            let mode = match mode.as_str() {
+                "enforce" => codeintel::RegressionMode::Enforce,
+                "report" => codeintel::RegressionMode::Report,
+                other => {
+                    return Err(codeintel::CodeintelError::Other(format!(
+                        "mode must be report or enforce, got {other}"
+                    )));
+                }
+            };
+            let mut parsed_peers = Vec::new();
+            for raw in peers {
+                let (peer_name, peer_path) = raw.split_once('=').ok_or_else(|| {
+                    codeintel::CodeintelError::Other(format!("peer must be name=path, got {raw}"))
+                })?;
+                parsed_peers.push(codeintel::regression::PeerCheckout {
+                    name: peer_name.to_string(),
+                    path: PathBuf::from(peer_path),
+                });
+            }
+            let report = codeintel::run_regression(&codeintel::RegressionRequest {
+                repo,
+                name,
+                store,
+                from_sha: from,
+                to_sha: to,
+                peers: parsed_peers,
+                profile,
+                mode,
+                baseline: codeintel::regression::BaselineRequest {
+                    dir: baseline_dir,
+                    event,
+                    event_sha,
+                    event_ref,
+                    default_branch,
+                    fresh_tip,
+                    analyzer_provenance,
+                    sha_override,
+                    workflow_source,
+                },
+            })?;
+            let json = serde_json::to_string_pretty(&report)?;
+            if let Some(path) = out {
+                std::fs::write(path, json.as_bytes())?;
+            }
+            println!("{json}");
+            if report.enforce_failed() {
+                std::process::exit(1);
+            }
+        }
         Cmd::Validate { repo, store, name } => {
             let name = name.or_else(|| repo.file_name().map(|s| s.to_string_lossy().into_owned()));
             let opts = IndexOptions {
