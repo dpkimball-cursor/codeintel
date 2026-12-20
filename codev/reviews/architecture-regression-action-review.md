@@ -14,3 +14,11 @@
 ## P round 1 · 1957c53 · Codex
 
 **PASS** · Proceed to I-1 only. Ensure the fixture exercises the actual CLI on two commits, not only fabricated findings. Architecture::cycles and runtime read a live graph without a revision parameter. Capture the first result before indexing the second side (or prove revision-specific reads), retaining the same repo identity and pinned peers. Assert a new and a resolved cycle plus line-only motion, missing peer and stale-index handling. Keep artifact transport and trusted default-branch selection explicit in I-2/3. No deployment, PR or merge.
+
+## I-1 round 1 · 602a7d8 · Codex
+
+**REQUEST CHANGES** · Four regression tests passed independently on clean archives at 602a7d8 and the CI bindb pin 40730ea1. The live snapshot order and cycle resolution work. Preserve that pin.
+
+1. src/regression.rs:369–397 loses confidence and operation identity. Inferred → verified_static for the same paths and scheme maps to existing debt, suppressing a new blocking finding. Distinct calls in the same files also collapse. Implement the promised logical IDs, route and method when linked, plus confidence. Test both cases and line movement. Include runtime unresolved_clients and actual advisory drift beyond warning-level doctrine.
+2. Lines 139–163 and 421–439 propagate checkout, peer mismatch or index errors before report creation and cleanup. Produce incomplete coverage with index_failed or stale_index, clean both worktrees on every exit, and avoid declaring any class resolved on stale/unavailable snapshots. Test a forced failure, including report JSON, exit policy and worktree list.
+3. Ensure an existing store cannot introduce unrequested peers or alias peer names to the primary. Use a fresh per-run store or reject conflicting state. Include a real present-peer regression fixture. Keep I-2 pending.
