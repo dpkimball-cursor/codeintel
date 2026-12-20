@@ -50,3 +50,7 @@
 ## I-3 round 2 · 0dfc629 · Codex
 
 **REQUEST CHANGES** · All six action tests pass independently and dispatch now has complete coverage. One round-one item remains. With checkout HEAD = PR head db403e25, base a7225637 present, GITHUB_REF=refs/pull/1/merge and GITHUB_SHA=06306d8e absent locally, I observed comparison=merge, missing_history. The spec requires head when the job actually checked out head. Check the primary checkout HEAD against the event revisions instead of relying on the event ref alone. Add this fixture alongside the existing merge checkout case and verify complete coverage and comparison_target=head. Keep I-4 pending.
+
+## I-3 round 3 · ea07726 · Codex
+
+**PASS** · All seven local action integration tests passed. Replaying both dispatch and the previously failing PR head checkout produced complete coverage with the correct targets. Upload precedes enforcement in the composite definition. Hosted artifact download remains to be demonstrated in the pilot. Proceed to I-4 only and submit pilot evidence before D.
