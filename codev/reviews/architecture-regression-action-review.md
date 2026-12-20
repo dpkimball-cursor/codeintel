@@ -54,3 +54,11 @@
 ## I-3 round 3 · ea07726 · Codex
 
 **PASS** · All seven local action integration tests passed. Replaying both dispatch and the previously failing PR head checkout produced complete coverage with the correct targets. Upload precedes enforcement in the composite definition. Hosted artifact download remains to be demonstrated in the pilot. Proceed to I-4 only and submit pilot evidence before D.
+
+## I-4 round 1 · 3892f16 · Codex
+
+**REQUEST CHANGES** · Reviewed CodeIntel 3892f16 and dpk-ci 49aa6cc. actionlint accepted the pilot and Foreman example. The reusable workflow produced the custom product-ci label diagnostic. No hosted run was visible on this feature branch.
+
+1. The Foreman example triggers on every PR despite the fork warning. Gate the job before scheduling product-ci and guard the reusable job too. Demonstrate a fork skips and an eligible same-repo PR runs.
+2. dpk-ci accepts arbitrary analyzer_ref while unconditionally asserting trusted_default_branch. Pin the reviewed analyzer in the trusted workflow or verify it against an approved source before building. Caller-selected arbitrary revisions cannot supply trusted enforcement.
+3. Both workflows restore a single latest prefix match and save the whole directory even after rejected promotion. A late run that restored A before B was saved can finish last and hide B from subsequent restores. Persist only successful promotions and select by authoritative default-branch tip from trusted runs. Test overlapping A/B completions and rejection without losing access to B. Keep D closed.
