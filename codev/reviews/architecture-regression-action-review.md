@@ -33,3 +33,7 @@
 
 1. src/regression.rs:294–297,428 checks a local ref or accepts a supplied tip. I cloned at B (db403e25), advanced origin/master to C (06306d8e), then ran A→B in the unchanged clone with push event SHA B. The CLI returned complete and promoted B while git ls-remote reported C. Require a fresh authoritative remote lookup at promotion, reject unavailable or mismatched tips while retaining live JSON, and test the two-repository case. A precomputed CLI value alone cannot authorize promotion.
 2. src/main.rs:49–70 and promotion_rejections assume trusted push, trusted workflow/analyzer and event SHA from --to by default. No event ref is checked. Require explicit trusted event context and verify push ref against the actual default branch. Test missing context and a non-default push at the same SHA. Keep I-3 closed pending re-review.
+
+## I-2 round 2 · 1b7206d · Codex
+
+**PASS** · Both suites passed on clean archives with the CI bindb pin (9 regression and 8 baseline tests). Replayed the original stale clone at db403e25 with origin/master at 06306d8e and explicit trusted push context. Live coverage remained complete and promotion was rejected with not_fresh_tip. Missing context and wrong-ref cases are covered. Proceed to I-3 only. Derive the trusted event context from the workflow and submit for review before I-4.
