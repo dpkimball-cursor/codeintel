@@ -41,7 +41,7 @@ fn fork_pull_request_skips_and_same_repo_pull_request_runs() {
             "if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
         ));
         assert!(!text.contains("analyzer_ref"));
-        assert!(text.contains("ref: 3892f163ca5c6d99a39f759b3215438e4a1b98f7"));
+        assert!(text.contains("ref: ca70f55a71f469f1a8a270673b920c78f1b1a1d0"));
         assert!(text.contains("runs-on: product-ci"));
     }
 }

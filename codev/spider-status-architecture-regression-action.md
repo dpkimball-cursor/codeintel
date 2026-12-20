@@ -13,11 +13,11 @@ Product owner: Darin
 |-------|--------|---------------|----------|
 | S — Specify | **PASS** | Independent reviewer PASS | S round 2 PASS at `83bb49d` / review `0cc524d` |
 | P — Plan | **PASS** | Independent reviewer PASS | P round 1 PASS at `1957c53` / review `e14a649` |
-| I — Implement | **I-4 resubmitted** | Reviewer PASS for I-4 | I-4 r1 REQUEST CHANGES at `70ce27b`; fork gate, pinned analyzer, tip-keyed baseline cache |
-| D — Deploy | blocked | `make b` recorded | |
+| I — Implement | **PASS** | Reviewer PASS for I-4 | I-4 r2 PASS at `ca70f55` / review `fa89648` |
+| D — Deploy | in progress | `make b` recorded | pin advanced to `ca70f55` before `make b` |
 | E — Evaluate | blocked | Formal verdict vs spec | |
 | R — Retro | blocked | Lessons, traceability, closure rules | issue #71 stays open until merge |
 
 Do not advance on silence. Do not self-approve. Do not merge without Darin.
 
-Git is the exchange. Review I-4 at the commit on this branch. Write findings to `codev/reviews/architecture-regression-action-review.md`.
+Git is the exchange. I-4 PASS. Deploy records `make b` from `codeintel/`. Write findings to `codev/reviews/architecture-regression-action-review.md`.
